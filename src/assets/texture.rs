@@ -1,6 +1,6 @@
 //! Texture loading
 
-use crate::assets::manager::{Asset, AssetLoader, AnyAsset, TextureAsset};
+use crate::assets::manager::{AssetLoader, AnyAsset, TextureAsset};
 use wgpu::*;
 use anyhow::Result;
 use std::sync::Arc;
@@ -355,7 +355,7 @@ impl ProceduralTextures {
         // For now, return white noise
         let mut data = vec![0u8; (size * size * 4) as usize];
 
-        use rand::{Rng, SeedableRng, rngs::OsRng};
+        use rand::{Rng, SeedableRng};
         use rand_chacha::ChaCha8Rng;
         let mut rng = ChaCha8Rng::seed_from_u64(42);
 

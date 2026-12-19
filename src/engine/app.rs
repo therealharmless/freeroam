@@ -1,13 +1,13 @@
 //! Main application loop and initialization
 
 use crate::engine::{Config, Time};
-use crate::graphics::{Renderer, camera::{Camera, CameraController, CameraInput, Vec2}};
+use crate::graphics::{Renderer, camera::{CameraController, CameraInput, Vec2}};
 use crate::ui::debug_overlay::DebugOverlay;
 use crate::assets::AssetManager;
 use wgpu;
 use winit::{
     application::ApplicationHandler,
-    event::{Event, WindowEvent, DeviceEvent, ElementState, KeyEvent, MouseButton},
+    event::{WindowEvent, DeviceEvent, ElementState, KeyEvent, MouseButton},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{PhysicalKey, KeyCode},
     window::{CursorGrabMode, Window, WindowAttributes, WindowId},
@@ -16,7 +16,7 @@ use anyhow::Result;
 use futures::executor::block_on;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{info, error, warn};
+use tracing::{info, error};
 
 /// Main application struct
 pub struct App {
@@ -447,7 +447,7 @@ impl ApplicationHandler for App {
                     self.camera_input.mouse_delta.y += delta.1 as f32;
                 }
             }
-            DeviceEvent::Key(raw_key_event) => {
+            DeviceEvent::Key(_raw_key_event) => {
                 // Raw keyboard input
             }
             _ => {}
@@ -465,7 +465,7 @@ impl ApplicationHandler for App {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
-        } else if let Some(window) = &self.window {
+        } else if let Some(_window) = &self.window {
             // Exit cleanly
             // event_loop.exit() would be called from CloseRequested
         }

@@ -1,9 +1,8 @@
 //! Audio mixer
 
 use crate::audio::sources::AudioSource;
-use anyhow::Result;
 use std::collections::HashMap;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Audio mixer for managing multiple audio sources
 pub struct AudioMixer {

@@ -1,8 +1,7 @@
 //! World chunk system
 
 use crate::world::streaming::{ChunkCoord, ChunkMetadata, ChunkLoadState, ChunkPriority};
-use glam::{Vec3, Vec2};
-use anyhow::Result;
+use glam::Vec3;
 use std::collections::HashMap;
 
 /// World chunk containing all data for a region

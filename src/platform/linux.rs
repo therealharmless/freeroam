@@ -3,7 +3,7 @@
 use crate::engine::config::GraphicsBackend;
 use anyhow::Result;
 use std::path::PathBuf;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Linux platform initialization
 pub fn init() -> Result<()> {
@@ -180,7 +180,7 @@ pub mod gamepad {
         pub dpad_right: bool,
     }
 
-    pub fn get_state(device_id: u32) -> Option<GamepadState> {
+    pub fn get_state(_device_id: u32) -> Option<GamepadState> {
         // Would use SDL2 or evdev to read gamepad state
         // Placeholder implementation
         None

@@ -1,9 +1,9 @@
 //! Character controller physics (stubbed - Jolt Physics disabled)
 
-use crate::physics::world::{PhysicsWorld, PhysicsLayer, BodyID, ShapeRef, Shape};
+use crate::physics::world::{PhysicsWorld, PhysicsLayer, BodyID, Shape};
 use glam::{Vec3, Quat, Mat4, Vec4Swizzles};
 use anyhow::Result;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Character controller configuration
 #[derive(Debug, Clone)]
@@ -106,7 +106,7 @@ impl CharacterController {
         info!("Creating character controller at {:?} (stubbed)", position);
 
         let height = config.height;
-        let crouch_height = config.crouch_height;
+        let _crouch_height = config.crouch_height;
         let capsule_shape = Shape::capsule(config.capsule_half_height, config.radius);
         let body_id = physics_world.create_dynamic_body(
             capsule_shape,
@@ -326,7 +326,7 @@ struct RagdollBodyPart {
 }
 
 impl Ragdoll {
-    pub fn new(physics_world: &mut PhysicsWorld, character_config: CharacterConfig, position: Vec3, rotation: Quat) -> Result<Self> {
+    pub fn new(physics_world: &mut PhysicsWorld, _character_config: CharacterConfig, position: Vec3, rotation: Quat) -> Result<Self> {
         info!("Creating ragdoll at {:?} (stubbed)", position);
         let mut body_parts = Vec::new();
 
@@ -416,7 +416,7 @@ impl CharacterAnimationController {
         }
     }
 
-    pub fn update(&mut self, dt: f32, state: CharacterState, move_speed: f32, is_on_ground: bool) {
+    pub fn update(&mut self, dt: f32, state: CharacterState, move_speed: f32, _is_on_ground: bool) {
         let desired_animation = match state {
             CharacterState::Idle => "idle",
             CharacterState::Walking => "walk",

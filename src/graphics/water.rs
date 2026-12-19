@@ -570,18 +570,18 @@ struct OceanTile {
 }
 
 impl OceanSystem {
-    pub fn new(device: &Device, queue: &Queue, format: TextureFormat, tile_size: f32, grid_size: u32) -> Self {
+    pub fn new(device: &Device, _queue: &Queue, format: TextureFormat, tile_size: f32, grid_size: u32) -> Self {
         let water_renderer = WaterRenderer::new(device, format);
         let water_mesh = WaterMesh::new(tile_size, 64);
 
         // Create buffers
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let _vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Water Vertex Buffer"),
             contents: bytemuck::cast_slice(&water_mesh.vertices),
             usage: BufferUsages::VERTEX,
         });
 
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let _index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Water Index Buffer"),
             contents: bytemuck::cast_slice(&water_mesh.indices),
             usage: BufferUsages::INDEX,

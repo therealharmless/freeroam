@@ -1,15 +1,13 @@
 //! Driver AI system for traffic simulation
 
-use crate::ai::navmesh::{NavMesh, NavPath};
-use crate::ai::behavior_tree::{BehaviorTree, BehaviorTreeBuilder, Blackboard, NodeStatus};
+use crate::ai::behavior_tree::{BehaviorTree, Blackboard, NodeStatus};
 use crate::physics::vehicle::{VehiclePhysics, VehicleInput, VehicleConfig, VehicleState};
 use crate::physics::world::PhysicsWorld;
 use glam::{Vec3, Quat};
 use anyhow::Result;
-use rand::{Rng, SeedableRng};
+use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use std::collections::{HashMap, HashSet, VecDeque, BinaryHeap};
-use tracing::{debug, info};
+use std::collections::{HashMap, VecDeque};
 
 /// Driver behavior types
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -276,12 +274,12 @@ pub struct DriverAI {
 impl DriverAI {
     pub fn new(
         driver_type: DriverType,
-        start_position: Vec3,
+        _start_position: Vec3,
         destination: Vec3,
-        road_network: &RoadNetwork,
+        _road_network: &RoadNetwork,
         seed: u64,
     ) -> Result<Self> {
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let rng = ChaCha8Rng::seed_from_u64(seed);
 
         // Set driving parameters based on type
         let (max_speed, follow_dist, reaction, accel, brake) = match driver_type {
@@ -334,7 +332,7 @@ impl DriverAI {
         })
     }
 
-    fn create_behavior_tree(driver_type: DriverType) -> BehaviorTree {
+    fn create_behavior_tree(_driver_type: DriverType) -> BehaviorTree {
         // Use direct node construction since the builder API changed
         let root = Box::new(crate::ai::behavior_tree::SelectorNode::with_children("Driver Root", vec![
             Self::emergency_branch(),
@@ -352,7 +350,7 @@ impl DriverAI {
         Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Emergency", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Is Emergency", |bb| bb.get_bool("emergency").unwrap_or(false))),
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Siren On", |bb| bb.get_bool("siren").unwrap_or(false))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Emergency Drive", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Emergency Drive", |_bb, _dt| NodeStatus::Running)),
         ]))
     }
 
@@ -360,20 +358,20 @@ impl DriverAI {
         Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Getaway", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Is Getaway", |bb| bb.get_bool("getaway").unwrap_or(false))),
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Police Nearby", |bb| bb.get_bool("police_nearby").unwrap_or(false))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Evade Police", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Evade Police", |_bb, _dt| NodeStatus::Running)),
         ]))
     }
 
     fn intersection_branch() -> Box<dyn crate::ai::behavior_tree::BehaviorNode> {
         let red_light = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Red Light", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Light Red", |bb| bb.get_bool("light_red").unwrap_or(false))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Stop", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Stop", |_bb, _dt| NodeStatus::Running)),
         ]));
         let yellow_light = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Yellow Light", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Light Yellow", |bb| bb.get_bool("light_yellow").unwrap_or(false))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Prepare Stop", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Prepare Stop", |_bb, _dt| NodeStatus::Running)),
         ]));
-        let go_through = Box::new(crate::ai::behavior_tree::ActionNode::new("Go Through", |bb, dt| NodeStatus::Running));
+        let go_through = Box::new(crate::ai::behavior_tree::ActionNode::new("Go Through", |_bb, _dt| NodeStatus::Running));
 
         let intersection_logic = Box::new(crate::ai::behavior_tree::SelectorNode::with_children("Intersection Logic", vec![red_light, yellow_light, go_through]));
 
@@ -386,10 +384,10 @@ impl DriverAI {
     fn traffic_branch() -> Box<dyn crate::ai::behavior_tree::BehaviorNode> {
         let too_close = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Too Close", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Distance Small", |bb| bb.get_float("lead_distance").unwrap_or(f32::MAX) < bb.get_float("follow_distance").unwrap_or(2.0))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Brake", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Brake", |_bb, _dt| NodeStatus::Running)),
         ]));
         let match_speed = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Match Speed", vec![
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Follow", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Follow", |_bb, _dt| NodeStatus::Running)),
         ]));
 
         let following = Box::new(crate::ai::behavior_tree::SelectorNode::with_children("Following", vec![too_close, match_speed]));
@@ -403,19 +401,19 @@ impl DriverAI {
     fn navigation_branch() -> Box<dyn crate::ai::behavior_tree::BehaviorNode> {
         Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Navigation", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Has Path", |bb| !bb.get_bool("path_empty").unwrap_or(true))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Follow Path", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Follow Path", |_bb, _dt| NodeStatus::Running)),
         ]))
     }
 
     fn cruising_branch() -> Box<dyn crate::ai::behavior_tree::BehaviorNode> {
-        Box::new(crate::ai::behavior_tree::ActionNode::new("Cruise", |bb, dt| NodeStatus::Running))
+        Box::new(crate::ai::behavior_tree::ActionNode::new("Cruise", |_bb, _dt| NodeStatus::Running))
     }
 
     /// Update driver AI
     pub fn update(
         &mut self,
         dt: f32,
-        physics_world: &mut PhysicsWorld,
+        _physics_world: &mut PhysicsWorld,
         road_network: &RoadNetwork,
         vehicle_state: &VehicleState,
         nearby_vehicles: &[(u64, VehicleState)],
@@ -431,7 +429,7 @@ impl DriverAI {
         self.blackboard.set_float("dt", dt);
 
         // Run behavior tree
-        let status = self.behavior_tree.tick(dt);
+        let _status = self.behavior_tree.tick(dt);
 
         // Extract output
         let output = self.extract_output(road_network, vehicle_state, dt);
@@ -498,7 +496,7 @@ impl DriverAI {
         }
 
         // Check traffic lights
-        for (light_id, state) in traffic_lights {
+        for (_light_id, _state) in traffic_lights {
             // Would check if this light affects current lane
         }
     }
@@ -531,7 +529,7 @@ impl DriverAI {
         }
     }
 
-    fn extract_output(&mut self, road_network: &RoadNetwork, vehicle_state: &VehicleState, dt: f32) -> DriverOutput {
+    fn extract_output(&mut self, road_network: &RoadNetwork, vehicle_state: &VehicleState, _dt: f32) -> DriverOutput {
         let mut output = DriverOutput {
             input: VehicleInput::default(),
             state: self.state,
@@ -738,7 +736,7 @@ impl TrafficManager {
                     if !nearby && spawn_point.position.distance(player_position) > 50.0 {
                         // Create vehicle
                         let config = VehicleConfig::default();
-                        if let Ok(mut vehicle) = VehiclePhysics::new(
+                        if let Ok(vehicle) = VehiclePhysics::new(
                             physics_world,
                             config,
                             spawn_point.position,

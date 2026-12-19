@@ -132,7 +132,7 @@ impl Default for GraphicsConfig {
 
         Self {
             backend,
-            msaa_samples: 1,
+            msaa_samples: 4,
             max_frames_in_flight: 2,
             shader_hot_reload: true,
             enable_debug_markers: true,

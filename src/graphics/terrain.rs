@@ -843,12 +843,12 @@ impl TerrainRenderer {
 
     fn get_biome_weights(&self, x: f32, z: f32) -> BiomeData {
         // Simplified biome blending based on noise
-        let noise_val = self.heightmap.noise.get([x as f64 * 0.001, z as f64 * 0.001]);
+        let _noise_val = self.heightmap.noise.get([x as f64 * 0.001, z as f64 * 0.001]);
         let h = self.heightmap.sample(x, z);
 
         // Determine biome weights (grass, dirt, rock, sand)
         let mut weights = [0.0, 0.0, 0.0, 0.0];
-        let mut color = [1.0, 1.0, 1.0, 1.0];
+        let color;
 
         // Heights are relative to the world origin (height 0 = origin level)
         if h < 3.0 {

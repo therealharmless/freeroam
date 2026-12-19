@@ -3,7 +3,7 @@
 use glam::Vec3;
 use anyhow::Result;
 use std::collections::HashMap;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Navigation mesh configuration
 #[derive(Debug, Clone)]
@@ -119,7 +119,7 @@ impl NavMesh {
     }
 
     /// Raycast on navmesh (stubbed)
-    pub fn raycast(&self, start: Vec3, end: Vec3) -> Result<Option<Vec3>> {
+    pub fn raycast(&self, _start: Vec3, end: Vec3) -> Result<Option<Vec3>> {
         Ok(Some(end))
     }
 

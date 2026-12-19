@@ -6,8 +6,7 @@ use crate::graphics::{
     pipeline::{PipelineManager, Vertex},
     light::DirectionalLight,
 };
-use glam::Mat4;
-use wgpu::{*, util::{DeviceExt, BufferInitDescriptor}};
+use wgpu::*;
 use winit::window::Window;
 use anyhow::Result;
 use std::sync::Arc;
@@ -40,9 +39,12 @@ pub struct Renderer {
     pub depth_texture: Texture,
     pub depth_view: TextureView,
 
-    // HDR scene target and post-processing chain (FXAA, bloom, tonemap)
+    // HDR scene targets: optional multisampled target resolved into hdr_texture,
+    // then the post-processing chain (FXAA, bloom, tonemap)
     hdr_texture: Texture,
     hdr_view: TextureView,
+    hdr_msaa: Option<(Texture, TextureView)>,
+    msaa_samples: u32,
     fxaa_texture: Texture,
     fxaa_view: TextureView,
     bloom_a_texture: Texture,
@@ -270,11 +272,13 @@ impl Renderer {
 
         surface.configure(&device, &surface_config);
 
-        // Create depth texture
-        let (depth_texture, depth_view) = Self::create_depth_texture(&device, &surface_config, "Depth Texture");
+        let msaa_samples = config.msaa_samples.max(1);
 
-        // Create HDR scene target (all scene passes render here, post pass tonemaps to the swapchain)
-        let (hdr_texture, hdr_view) = Self::create_scene_target(&device, size.width, size.height);
+        // Create depth texture (multisampled when MSAA is on)
+        let (depth_texture, depth_view) = Self::create_depth_texture(&device, &surface_config, "Depth Texture", msaa_samples);
+
+        // Create HDR scene target: MSAA target is resolved into the single-sample HDR texture
+        let (hdr_texture, hdr_view, hdr_msaa) = Self::create_scene_target(&device, size.width, size.height, msaa_samples);
 
         // Create pipeline manager
         let pipeline_manager = PipelineManager::new(&device, surface_format, config)?;
@@ -355,6 +359,8 @@ impl Renderer {
             depth_view,
             hdr_texture,
             hdr_view,
+            hdr_msaa,
+            msaa_samples,
             fxaa_texture: post_targets.fxaa_texture,
             fxaa_view: post_targets.fxaa_view,
             bloom_a_texture: post_targets.bloom_a_texture,
@@ -397,7 +403,7 @@ impl Renderer {
         })
     }
 
-    fn create_depth_texture(device: &Arc<Device>, config: &SurfaceConfiguration, label: &str) -> (Texture, TextureView) {
+    fn create_depth_texture(device: &Arc<Device>, config: &SurfaceConfiguration, label: &str, sample_count: u32) -> (Texture, TextureView) {
         let depth_texture = device.create_texture(&TextureDescriptor {
             label: Some(label),
             size: Extent3d {
@@ -406,7 +412,7 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count,
             dimension: TextureDimension::D2,
             format: TextureFormat::Depth32Float,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
@@ -417,24 +423,39 @@ impl Renderer {
         (depth_texture, depth_view)
     }
 
-    /// Create the offscreen HDR scene render target
-    fn create_scene_target(device: &Arc<Device>, width: u32, height: u32) -> (Texture, TextureView) {
-        let texture = device.create_texture(&TextureDescriptor {
-            label: Some("HDR Scene Target"),
-            size: Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: crate::graphics::pipeline::SCENE_FORMAT,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&TextureViewDescriptor::default());
-        (texture, view)
+    /// Create the offscreen HDR scene targets. Returns the single-sample resolved target
+    /// (sampled by post-processing) and an optional multisampled target that resolves into it.
+    fn create_scene_target(device: &Arc<Device>, width: u32, height: u32, samples: u32) -> (Texture, TextureView, Option<(Texture, TextureView)>) {
+        let (texture, view) = Self::create_float_target(device, "HDR Scene Target", width, height);
+        let msaa = if samples > 1 {
+            let msaa_texture = device.create_texture(&TextureDescriptor {
+                label: Some("HDR MSAA Target"),
+                size: Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: TextureDimension::D2,
+                format: crate::graphics::pipeline::SCENE_FORMAT,
+                usage: TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let msaa_view = msaa_texture.create_view(&TextureViewDescriptor::default());
+            Some((msaa_texture, msaa_view))
+        } else {
+            None
+        };
+        (texture, view, msaa)
+    }
+
+    /// Color attachment view for the scene passes: the MSAA target if it exists, else the HDR target
+    fn scene_attachment(&self) -> &TextureView {
+        match &self.hdr_msaa {
+            Some((_, view)) => view,
+            None => &self.hdr_view,
+        }
     }
 
     fn create_post_sampler(device: &Arc<Device>) -> Sampler {
@@ -978,6 +999,23 @@ impl Renderer {
         })
     }
 
+    /// Color attachment for a scene render pass. When MSAA is on, the last scene pass
+    /// (the sky pass) resolves the multisampled target into the HDR texture.
+    fn scene_color_attachment(&self, load: LoadOp<Color>, resolve: bool) -> RenderPassColorAttachment<'_> {
+        RenderPassColorAttachment {
+            view: self.scene_attachment(),
+            resolve_target: if resolve {
+                self.hdr_msaa.as_ref().map(|_| &self.hdr_view)
+            } else {
+                None
+            },
+            ops: Operations {
+                load,
+                store: StoreOp::Store,
+            },
+        }
+    }
+
     /// Render the scene
     pub fn render_scene(&mut self, frame: &Frame, time: &crate::engine::time::Time) -> Result<()> {
         // Update terrain
@@ -1015,14 +1053,7 @@ impl Renderer {
         let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Terrain Pass"),
             color_attachments: &[
-                Some(RenderPassColorAttachment {
-                    view: &self.hdr_view,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Load,
-                        store: StoreOp::Store,
-                    },
-                }),
+                Some(self.scene_color_attachment(LoadOp::Load, false)),
             ],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &frame.depth_view,
@@ -1113,21 +1144,12 @@ impl Renderer {
     }
 
     fn render_geometry_pass(&mut self, encoder: &mut CommandEncoder, frame: &Frame) -> Result<()> {
-        // G-buffer pass (renders into the HDR scene target)
+        // Forward PBR pass (renders into the multisampled HDR scene target)
         let _ = frame;
+        let color_attachment = self.scene_color_attachment(LoadOp::Clear(Color::BLACK), false);
         let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Geometry Pass"),
-            color_attachments: &[
-                // Albedo
-                Some(RenderPassColorAttachment {
-                    view: &self.hdr_view,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::BLACK),
-                        store: StoreOp::Store,
-                    },
-                }),
-            ],
+            color_attachments: &[Some(color_attachment)],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &frame.depth_view,
                 depth_ops: Some(Operations {
@@ -1176,24 +1198,19 @@ impl Renderer {
         Ok(())
     }
 
-    fn render_lighting_pass(&mut self, encoder: &mut CommandEncoder, frame: &Frame) -> Result<()> {
+    fn render_lighting_pass(&mut self, _encoder: &mut CommandEncoder, _frame: &Frame) -> Result<()> {
         // Deferred lighting pass
         Ok(())
     }
 
     fn render_sky_pass(&mut self, encoder: &mut CommandEncoder, frame: &Frame) -> Result<()> {
-        // Sky/atmosphere rendering (full-screen triangle, depth test at far plane)
+        // Sky/atmosphere rendering (full-screen triangle, depth test at far plane).
+        // This is the last scene pass, so the MSAA target resolves into the HDR texture here.
         let _ = frame;
+        let color_attachment = self.scene_color_attachment(LoadOp::Load, true);
         let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Sky Pass"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: &self.hdr_view,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Load,
-                    store: StoreOp::Store,
-                },
-            })],
+            color_attachments: &[Some(color_attachment)],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &frame.depth_view,
                 depth_ops: Some(Operations {
@@ -1215,7 +1232,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn render_transparent_pass(&mut self, encoder: &mut CommandEncoder, frame: &Frame) -> Result<()> {
+    fn render_transparent_pass(&mut self, _encoder: &mut CommandEncoder, _frame: &Frame) -> Result<()> {
         // Transparent objects (water, glass, particles)
         Ok(())
     }
@@ -1287,15 +1304,16 @@ impl Renderer {
         self.surface_config.height = height;
         self.surface.configure(&self.device, &self.surface_config);
 
-        // Recreate depth texture
-        let (depth_texture, depth_view) = Self::create_depth_texture(&self.device, &self.surface_config, "Depth Texture");
+        // Recreate depth texture (keeps the MSAA sample count)
+        let (depth_texture, depth_view) = Self::create_depth_texture(&self.device, &self.surface_config, "Depth Texture", self.msaa_samples);
         self.depth_texture = depth_texture;
         self.depth_view = depth_view;
 
-        // Recreate HDR scene target, FXAA/bloom targets and their bind groups
-        let (hdr_texture, hdr_view) = Self::create_scene_target(&self.device, width, height);
+        // Recreate HDR scene targets, FXAA/bloom targets and their bind groups
+        let (hdr_texture, hdr_view, hdr_msaa) = Self::create_scene_target(&self.device, width, height, self.msaa_samples);
         self.hdr_texture = hdr_texture;
         self.hdr_view = hdr_view;
+        self.hdr_msaa = hdr_msaa;
         let post_targets = Self::create_post_targets(&self.device, width, height);
         self.fxaa_texture = post_targets.fxaa_texture;
         self.fxaa_view = post_targets.fxaa_view;

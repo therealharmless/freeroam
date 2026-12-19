@@ -1,10 +1,10 @@
 //! Player controller and gameplay
 
 use crate::physics::character::{CharacterController, CharacterConfig, CharacterInput, CharacterState};
-use crate::physics::vehicle::{VehiclePhysics, VehicleInput, VehicleState, VehicleConfig};
+use crate::physics::vehicle::{VehiclePhysics, VehicleInput, VehicleConfig};
 use crate::physics::world::PhysicsWorld;
-use crate::graphics::camera::{Camera, CameraController, CameraMode, CameraInput};
-use glam::{Vec3, Quat, Mat4};
+use crate::graphics::camera::{Camera, CameraController, CameraInput};
+use glam::{Vec3, Quat};
 use anyhow::Result;
 
 /// Player controller managing on-foot and vehicle states
@@ -185,7 +185,7 @@ impl Player {
         let forward = self.camera.forward();
         let origin = self.camera.position;
 
-        if let Some(result) = physics_world.raycast(origin, forward, 3.0, None) {
+        if let Some(_result) = physics_world.raycast(origin, forward, 3.0, None) {
             // Check if it's a vehicle body
             // In a real implementation, we'd check the body's user data
             // For now, just create a new vehicle

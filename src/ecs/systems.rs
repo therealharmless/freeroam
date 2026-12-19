@@ -3,7 +3,7 @@
 use crate::ecs::components::*;
 use crate::physics::world::PhysicsWorld;
 use crate::graphics::camera::Camera;
-use glam::{Vec3, Quat, Mat4};
+use glam::Mat4;
 use std::collections::HashMap;
 use slotmap::SlotMap;
 
@@ -268,8 +268,8 @@ impl Resources {
 pub struct TransformSystem;
 
 impl System for TransformSystem {
-    fn update(&mut self, world: &mut World, _resources: &mut Resources, dt: f32) {
-        for (entity, transform) in world.query_mut::<Transform>() {
+    fn update(&mut self, world: &mut World, _resources: &mut Resources, _dt: f32) {
+        for (_entity, transform) in world.query_mut::<Transform>() {
             if transform.dirty {
                 transform.world_matrix = Mat4::from_scale_rotation_translation(transform.scale, transform.rotation, transform.position);
                 transform.dirty = false;
@@ -295,7 +295,7 @@ impl System for PhysicsSystem {
         self.physics_world.step(dt, 4);
 
         // Sync transforms from physics
-        for (entity, transform, rigid_body) in world.query2_mut::<Transform, RigidBody>() {
+        for (_entity, transform, rigid_body) in world.query2_mut::<Transform, RigidBody>() {
             if let Some(body_id) = rigid_body.physics_body_id {
                 if let Some((pos, rot)) = self.physics_world.get_body_transform(crate::physics::world::BodyID(body_id)) {
                     transform.position = pos;
@@ -313,13 +313,13 @@ pub struct RenderSystem {
 }
 
 impl System for RenderSystem {
-    fn update(&mut self, world: &mut World, resources: &mut Resources, dt: f32) {
+    fn update(&mut self, world: &mut World, resources: &mut Resources, _dt: f32) {
         // Update camera
         if let Some(cam_entity) = self.camera_entity {
-            if let Some(camera) = world.get::<Camera>(cam_entity) {
-                if let Some(transform) = world.get::<Transform>(cam_entity) {
+            if let Some(_camera) = world.get::<Camera>(cam_entity) {
+                if let Some(_transform) = world.get::<Transform>(cam_entity) {
                     // Update camera in renderer
-                    if let Some(renderer) = resources.get_mut::<crate::graphics::Renderer>() {
+                    if let Some(_renderer) = resources.get_mut::<crate::graphics::Renderer>() {
                         // Would update renderer camera
                     }
                 }
@@ -335,10 +335,10 @@ impl System for RenderSystem {
 pub struct AnimationSystem;
 
 impl System for AnimationSystem {
-    fn update(&mut self, world: &mut World, _resources: &mut Resources, dt: f32) {
-        for (entity, animation) in world.query_mut::<Animation>() {
+    fn update(&mut self, world: &mut World, _resources: &mut Resources, _dt: f32) {
+        for (_entity, animation) in world.query_mut::<Animation>() {
             if let Some(clip_name) = &animation.current_clip {
-                if let Some(clip) = animation.clips.get(clip_name) {
+                if let Some(_clip) = animation.clips.get(clip_name) {
                     // Update animation time
                     // Would apply to skinned mesh
                 }
@@ -352,7 +352,7 @@ pub struct AISystem;
 
 impl System for AISystem {
     fn update(&mut self, world: &mut World, _resources: &mut Resources, dt: f32) {
-        for (entity, behavior, transform) in world.query2_mut::<AIBehavior, Transform>() {
+        for (_entity, behavior, _transform) in world.query2_mut::<AIBehavior, Transform>() {
             if behavior.active {
                 behavior.timer += dt;
                 if behavior.timer >= behavior.update_interval {
@@ -369,9 +369,9 @@ impl System for AISystem {
 pub struct AudioSystem;
 
 impl System for AudioSystem {
-    fn update(&mut self, world: &mut World, resources: &mut Resources, dt: f32) {
+    fn update(&mut self, world: &mut World, _resources: &mut Resources, _dt: f32) {
         // Update audio sources
-        for (entity, audio, transform) in world.query2_mut::<AudioSource, Transform>() {
+        for (_entity, audio, _transform) in world.query2_mut::<AudioSource, Transform>() {
             if audio.play_on_awake && !audio.playing {
                 audio.play_on_awake = false;
                 // Would play audio
@@ -384,7 +384,7 @@ impl System for AudioSystem {
         }
 
         // Update listener
-        if let Some((entity, listener, transform)) = world.query2::<AudioListener, Transform>().next() {
+        if let Some((_entity, _listener, _transform)) = world.query2::<AudioListener, Transform>().next() {
             // Would update audio listener position
         }
     }
@@ -451,7 +451,7 @@ impl InputSystem {
         *self.input_state.keys.get(&key).unwrap_or(&false)
     }
 
-    pub fn key_pressed(&self, key: KeyCode) -> bool {
+    pub fn key_pressed(&self, _key: KeyCode) -> bool {
         // Would track previous frame
         false
     }
@@ -466,7 +466,7 @@ impl InputSystem {
 }
 
 impl System for InputSystem {
-    fn update(&mut self, world: &mut World, resources: &mut Resources, dt: f32) {
+    fn update(&mut self, _world: &mut World, _resources: &mut Resources, _dt: f32) {
         // Update input state from platform
         // Would poll OS events
     }

@@ -2,7 +2,6 @@
 
 use glam::{Vec3, Quat, Mat4};
 use std::collections::HashMap;
-use slotmap::SlotMap;
 
 /// Component trait
 pub trait Component: Send + Sync + 'static {}
@@ -275,7 +274,7 @@ pub enum LightType {
 }
 
 impl Light {
-    pub fn directional(direction: Vec3, color: Vec3, intensity: f32) -> Self {
+    pub fn directional(_direction: Vec3, color: Vec3, intensity: f32) -> Self {
         Self {
             light_type: LightType::Directional,
             color,
@@ -289,7 +288,7 @@ impl Light {
         }
     }
 
-    pub fn point(position: Vec3, color: Vec3, intensity: f32, range: f32) -> Self {
+    pub fn point(_position: Vec3, color: Vec3, intensity: f32, range: f32) -> Self {
         Self {
             light_type: LightType::Point,
             color,
@@ -303,7 +302,7 @@ impl Light {
         }
     }
 
-    pub fn spot(position: Vec3, direction: Vec3, color: Vec3, intensity: f32, range: f32, angle: f32) -> Self {
+    pub fn spot(_position: Vec3, _direction: Vec3, color: Vec3, intensity: f32, range: f32, angle: f32) -> Self {
         Self {
             light_type: LightType::Spot,
             color,

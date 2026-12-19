@@ -1,7 +1,6 @@
 //! Behavior tree implementation for AI
 
 use std::collections::HashMap;
-use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 /// Behavior tree node status
@@ -257,14 +256,13 @@ impl BehaviorNode for ParallelNode {
     fn tick(&mut self, blackboard: &mut Blackboard, dt: f32) -> NodeStatus {
         let mut success_count = 0;
         let mut failure_count = 0;
-        let mut running_count = 0;
 
         for child in &mut self.children {
             let status = child.tick(blackboard, dt);
             match status {
                 NodeStatus::Success => success_count += 1,
                 NodeStatus::Failure => failure_count += 1,
-                NodeStatus::Running => running_count += 1,
+                NodeStatus::Running => {},
             }
         }
 

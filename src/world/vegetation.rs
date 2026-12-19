@@ -2,12 +2,12 @@
 
 use crate::world::chunk::{VegetationData, VegetationInstance, BiomeData, VegetationPrototype, Alignment};
 use crate::utils::noise::Perlin;
-use glam::{Vec3, Quat, Vec4, FloatExt};
+use glam::{Vec3, Vec4, FloatExt};
 use anyhow::Result;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::collections::HashMap;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Vegetation configuration
 #[derive(Debug, Clone)]

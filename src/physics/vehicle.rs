@@ -1,9 +1,9 @@
 //! Vehicle physics system (stubbed - Jolt Physics disabled)
 
-use crate::physics::world::{PhysicsWorld, PhysicsLayer, BodyID, ShapeRef, Shape};
-use glam::{Vec3, Quat, Mat4};
+use crate::physics::world::{PhysicsWorld, PhysicsLayer, BodyID, Shape};
+use glam::{Vec3, Quat};
 use anyhow::Result;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Vehicle configuration
 #[derive(Debug, Clone)]

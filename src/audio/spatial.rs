@@ -1,7 +1,6 @@
 //! Spatial audio system
 
 use glam::Vec3;
-use anyhow::Result;
 
 /// Spatial audio processor
 pub struct SpatialAudio {
@@ -77,7 +76,7 @@ impl HRIRDatabase {
     }
 
     /// Get HRIR for direction
-    pub fn get_hrir(&self, azimuth: f32, elevation: f32, distance: f32) -> Option<(&HRIRData, &HRIRData)> {
+    pub fn get_hrir(&self, _azimuth: f32, _elevation: f32, _distance: f32) -> Option<(&HRIRData, &HRIRData)> {
         // Find closest match
         // Simplified: return first
         if self.hrir_data.is_empty() {
@@ -314,7 +313,7 @@ impl SpatialAudio {
         (left, right)
     }
 
-    fn calculate_occlusion(&self, source_pos: Vec3) -> f32 {
+    fn calculate_occlusion(&self, _source_pos: Vec3) -> f32 {
         // Raycast from listener to source
         // Simplified: return 1.0 (no occlusion)
         // Real implementation would check for obstacles

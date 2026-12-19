@@ -3,10 +3,9 @@
 use crate::engine::config::DebugConfig;
 use crate::engine::time::Time;
 use crate::graphics::Renderer;
-use egui::{Context, ViewportId, Widget, Window, ScrollArea, Color32, menu, panel, Layout, Align, SidePanel, TopBottomPanel, CentralPanel};
+use egui::{Context, ViewportId, Widget, menu, Layout, Align, TopBottomPanel};
 use wgpu::*;
 use anyhow::Result;
-use std::sync::Arc;
 use std::cell::RefCell;
 
 /// Debug overlay using egui
@@ -30,7 +29,7 @@ impl DebugOverlay {
         egui_context.set_visuals(egui::Visuals::dark());
 
         let device = renderer.device();
-        let queue = renderer.queue();
+        let _queue = renderer.queue();
         let window = renderer.window();
 
         let egui_renderer = egui_wgpu::Renderer::new(
@@ -94,10 +93,10 @@ impl DebugOverlay {
 
         // Begin egui frame - extract data needed for closure to avoid borrow conflict
         let raw_input = self.egui_state.take_egui_input(window);
-        let time = *time;
-        let mut config = config.clone();
+        let _time = *time;
+        let _config = config.clone();
 
-        let full_output = self.egui_context.run(raw_input, move |ctx| {
+        let full_output = self.egui_context.run(raw_input, move |_ctx| {
             // We need to call draw_ui on the DebugOverlay, but we can't capture self
             // Instead, we'll use a workaround: draw_ui is pure and doesn't need self mutably
             // Actually, we need to restructure - let's call draw_ui before the closure
@@ -292,14 +291,14 @@ impl DebugOverlay {
                     if let Some(&last_fps) = self.frame_history.last() {
                         ui.label(format!("Current FPS: {:.1}", last_fps));
                     }
-                    if let Some(&avg_fps) = self.frame_history.last() {
+                    if let Some(&_avg_fps) = self.frame_history.last() {
                         let avg = self.frame_history.iter().sum::<f32>() / self.frame_history.len() as f32;
                         ui.label(format!("Avg FPS: {:.1}", avg));
                     }
                     if let Some(&last_ft) = self.frame_time_history.last() {
                         ui.label(format!("Frame Time: {:.2} ms", last_ft));
                     }
-                    if let Some(&avg_ft) = self.frame_time_history.last() {
+                    if let Some(&_avg_ft) = self.frame_time_history.last() {
                         let avg = self.frame_time_history.iter().sum::<f32>() / self.frame_time_history.len() as f32;
                         ui.label(format!("Avg Frame Time: {:.2} ms", avg));
                     }
@@ -403,7 +402,7 @@ impl DebugOverlay {
     }
 
     /// Resize handler
-    pub fn resize(&mut self, width: u32, height: u32) {
+    pub fn resize(&mut self, _width: u32, _height: u32) {
         // Egui handles resize automatically via screen_descriptor
     }
 }

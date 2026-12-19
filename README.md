@@ -12,10 +12,11 @@ Many gameplay systems are stubs or early frameworks. See [PROJECT_STATUS.md](PRO
 
 - **Window and render loop**: `winit` window, `wgpu` renderer, fixed timestep update.
 - **PBR rendering**: forward PBR pipeline (`shaders/pbr.vert.wgsl`, `shaders/pbr.frag.wgsl`) into an HDR target.
+- **Antialiasing**: 4x MSAA on the HDR scene target. The sky pass resolves it before FXAA.
 - **Terrain**: procedural heightmap terrain with LOD tiles, biome blending and frustum culling (`src/graphics/terrain.rs`).
 - **Shadows**: one sun shadow map. Terrain and test cubes cast into it. Terrain and PBR objects receive it.
 - **Sky**: full-screen sky pass (`shaders/sky.vert.wgsl`, `shaders/sky.frag.wgsl`).
-- **Post-processing**: FXAA, bloom and a final tonemap/grade pass.
+- **Post-processing**: FXAA, bloom, and a final tonemap/grade pass.
 - **Debug overlay**: egui-based overlay (FPS and frame stats).
 - **Camera**: free camera controlled by mouse and keyboard.
 
@@ -104,11 +105,10 @@ PROJECT_STATUS.md    Dated status and notes for each system
 
 ## Known limitations
 
-- MSAA is off (`msaa_samples = 1`).
 - Physics is not integrated.
 - Water and transparent passes are empty.
 - The sun shadow map covers a 400 m box fitted around the camera.
-  Things outside the box are lit.
+  Things outside the box are lit. The shadow fades out near the box edge.
 - The terrain shadows are soft because the sun is low (about 28 degrees).
 
 ## License

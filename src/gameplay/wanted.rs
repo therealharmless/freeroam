@@ -1,10 +1,8 @@
 //! Wanted level system (1-5 stars)
 
-use crate::physics::world::PhysicsWorld;
-use crate::ai::police::PoliceAI;
 use glam::Vec3;
 use std::collections::VecDeque;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Wanted level (0-5 stars)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,7 +397,7 @@ impl WantedSystem {
         });
     }
 
-    fn update_police(&mut self, dt: f32, player_position: Vec3) {
+    fn update_police(&mut self, _dt: f32, player_position: Vec3) {
         for unit in &mut self.police_spawned {
             match unit.state {
                 PoliceUnitState::Investigating => {

@@ -1,10 +1,7 @@
 //! Audio source implementations
 
-use crate::assets::manager::{Asset, Handle, AudioAsset};
-use anyhow::Result;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tracing::{debug, info};
+use crate::assets::manager::{Handle, AudioAsset};
+use tracing::debug;
 
 /// Trait for audio sources
 pub trait AudioSource: Send + Sync {
@@ -580,7 +577,7 @@ impl AudioSource for RadioSource {
         self.pitch
     }
 
-    fn set_looping(&mut self, looping: bool) {
+    fn set_looping(&mut self, _looping: bool) {
         // Radio doesn't loop in traditional sense
     }
 
@@ -600,7 +597,7 @@ impl AudioSource for RadioSource {
         false
     }
 
-    fn set_position(&mut self, position: f32) {
+    fn set_position(&mut self, _position: f32) {
         // Seek within current track
     }
 
@@ -612,7 +609,7 @@ impl AudioSource for RadioSource {
         f32::INFINITY
     }
 
-    fn update(&mut self, dt: f32) {
+    fn update(&mut self, _dt: f32) {
         if self.playing && !self.paused {
             // Would handle track transitions, crossfading, etc.
         }

@@ -1,6 +1,6 @@
 //! Debug rendering utilities
 
-use wgpu::{*, util::DeviceExt};
+use wgpu::*;
 use glam::{Vec3, Mat4, Quat, Vec4};
 use std::collections::VecDeque;
 

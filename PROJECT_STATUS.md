@@ -9,8 +9,8 @@
 ## Project Overview
 
 FreeRoam is a GTA-inspired open-world game and engine in Rust using wgpu and winit:
-- Forward PBR rendering into an HDR target (`Rgba16Float`)
-- One sun shadow map (2048 x 2048, 400 m box around the camera)
+- Forward PBR rendering into an HDR target (`Rgba16Float`) with 4x MSAA, resolved to a single-sample texture before FXAA
+- One sun shadow map (2048 x 2048, 400 m box around the camera) with a soft fade at the box edge
 - Sky pass (full-screen triangle, depth tested at the far plane)
 - Post-processing chain: FXAA, bloom (extract, two blur pairs), final tonemap and grade pass
 - Procedural terrain with LOD tiles, biome blending and frustum culling
@@ -38,6 +38,7 @@ See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [do
 - Terrain draws first in the shadow pass, then cubes with `shaders/shadow_object.vert.wgsl`
 - Lookup: comparison sampler is `LessEqual`, sampled at LOD 0 with `textureSampleCompareLevel`, 3x3 PCF with 0.75-texel offsets
 - Bias values: terrain depth 0.001 / normal 0.3, PBR depth 0.001 / normal 0.15
+- Edge fade: both shaders blend the shadow to fully lit over the outer 5 percent of the shadow box, so the boundary is soft
 - The origin is in the hill's cast shadow (shadows fall toward -x, -z), so the cubes sit on the sunlit hill near (20, 140)
 - The yellow cube is uphill of the white cube along the shadow line, so its shadow falls on the white cube
 - The old cascade shadow pipeline, the cascade shader, the old cascade module and the dummy light shadow texture were removed
@@ -54,6 +55,7 @@ See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [do
 | Render loop | Working, 60 Hz fixed timestep |
 | Camera controller | Working (Free / Orbit / ThirdPerson modes in code) |
 | PBR pipeline | Working: forward PBR into the HDR target |
+| MSAA | Working: 4x on the HDR and depth targets; resolved at the end of the sky pass |
 | Shadow mapping | Working: one sun shadow map, terrain + cubes cast, terrain + cubes receive |
 | Sky | Working: sky pass runs before post-processing |
 | Post-processing | Working: FXAA, bloom extract + blur, final tonemap / grade / vignette / grain |
@@ -129,9 +131,11 @@ freeroam/
 - Vulkan has Epic Games overlay layer conflicts (`EOSOverlayVkLayer`)
 - `GraphicsBackend::Dx12` is the default on Windows, `Auto` on other systems
 
-### 2. MSAA off (`msaa_samples = 1`)
-- The surface texture is not multisampled, so a resolve pass is needed first
-- Later: add a multisampled render target and resolve it
+### 2. MSAA on the HDR scene target (`msaa_samples = 4`)
+- The geometry, terrain and sky passes render into one multisampled `Rgba16Float` target and a multisampled depth target
+- The swapchain is never multisampled: the sky pass (last scene pass) resolves the MSAA target into the single-sample HDR texture, and post-processing reads that
+- The PBR, wireframe, terrain and sky pipelines use the same sample count
+- Set `msaa_samples = 1` to turn MSAA off
 
 ### 3. Forward PBR into an HDR target
 - Scene pipelines render into `Rgba16Float` (`SCENE_FORMAT`)
@@ -144,10 +148,10 @@ freeroam/
 - Terrain and cubes share one light matrix and one depth map
 - Sampler: `LessEqual` comparison, linear filtering
 - 3x3 PCF with 0.75-texel offsets; bias values tuned at low sun angle
-- Objects outside the box are treated as lit
+- Objects outside the box are treated as lit; the shadow fades to fully lit over the outer 5 percent of the box
 
 ### 5. Post-processing chain
-1. FXAA: HDR scene to the FXAA target
+1. FXAA: resolved HDR scene texture to the FXAA target
 2. Bloom extract: bright pixels to half-resolution target A
 3. Bloom blur: A to B (horizontal), B to A (vertical), twice
 4. Final pass: combine scene and bloom, tonemap (ACES), color grade, vignette and grain to the swapchain
@@ -205,33 +209,30 @@ cargo run --release --bin freeroam
 ## Known Issues / Limitations
 
 ### Rendering
-1. **MSAA off** - need a multisampled render target and resolve pass
-2. **Single sun shadow map** - one 400 m box fitted around the camera; terrain and objects outside it are lit
-3. **Soft ground shadows** - the sun is low (about 28.5 degrees), so ground shadows are stretched and the PCF blur is wide in world space (about 0.2 m per shadow texel)
-4. **Hard shadow box edge** - the box boundary has no fade
-5. **Transparent pass is empty** - water is not drawn
-6. **One cube material** - the six test cubes share one flat material setup, not a general material system
-7. **Unused config fields** - `cascade_count` (and some debug flags) are not used by the renderer
+1. **Single sun shadow map** - one 400 m box fitted around the camera; terrain and objects outside it are lit
+2. **Soft ground shadows** - the sun is low (about 28.5 degrees), so ground shadows are stretched and the PCF blur is wide in world space (about 0.2 m per shadow texel)
+3. **Transparent pass is empty** - water shaders exist, but the `water.rs` module is an old stub that does not match them yet
+4. **One cube material** - the six test cubes share one flat material setup, not a general material system
+5. **Unused config fields** - `cascade_count` (and some debug flags) are not used by the renderer
 
 ### Gameplay and content
-8. **Physics not integrated** - stubs only
-9. **Asset loading incomplete** - glTF loader is partial
-10. **World streaming, vegetation, weather** - data structures and helpers only
-11. **AI and wanted system** - frameworks only
-12. **Audio** - mixer and spatial types only
+6. **Physics not integrated** - stubs only
+7. **Asset loading incomplete** - glTF loader is partial
+8. **World streaming, vegetation, weather** - data structures and helpers only
+9. **AI and wanted system** - frameworks only
+10. **Audio** - mixer and spatial types only
 
 ### Code quality
-13. **Many compiler warnings** - about 330 warnings, mostly unused imports and variables
+11. **Compiler warnings** - 50 warnings left: mostly never-read struct fields, unused methods, private-in-public types and ambiguous glob re-exports
 
 ---
 
 ## Next Steps (Priority Order)
 
 ### Phase 1: Core rendering
-1. **MSAA resolve pass** - multisampled scene target resolved before FXAA
-2. **Better shadows** - cascades or a larger box, and a fade at the box edge
-3. **Water pass** - connect `shaders/water.*.wgsl`
-4. **Reduce compiler warnings** - clean unused imports and remove dead fields such as `cascade_count`
+1. **Water pass** - rewrite the `water.rs` stub to match `shaders/water.*.wgsl` (camera and water uniforms, water plane mesh), then draw it in the transparent pass
+2. **Better shadows** - cascades or a larger box for distant shadows
+3. **Clean remaining code warnings** - dead fields, unused methods, re-exports, and remove `cascade_count`
 
 ### Phase 2: Physics and gameplay
 5. **Integrate Rapier3D** - replace the physics stubs
@@ -259,7 +260,7 @@ cargo run --release --bin freeroam
 ```rust
 GraphicsConfig {
     backend: GraphicsBackend::Dx12,    // DX12 on Windows, Auto elsewhere
-    msaa_samples: 1,
+    msaa_samples: 4,                   // 4x MSAA on the HDR scene target
     max_frames_in_flight: 2,
     shader_hot_reload: true,
     enable_debug_markers: true,
@@ -297,6 +298,7 @@ Before committing or pushing:
 - [ ] Cubes cast shadows on the terrain
 - [ ] The white cube receives the yellow cube's shadow
 - [ ] No validation errors in wgpu output
+- [ ] Edges of the cubes are smooth (4x MSAA is active)
 
 ---
 
@@ -320,6 +322,6 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation cargo run --bin freeroam
 
 ## Summary
 
-The engine boots into the test scene and renders it with forward PBR into an HDR target, procedural terrain, one sun shadow map and the full post-processing chain. Cubes cast and receive shadows.
+The engine boots into the test scene and renders it with forward PBR into an HDR target, 4x MSAA resolved before FXAA, procedural terrain, one sun shadow map with a soft box edge, and the full post-processing chain. Cubes cast and receive shadows.
 
-The next rendering step is the MSAA resolve pass, then physics integration with Rapier3D. The codebase compiles with 0 errors and about 330 warnings, mostly unused imports and variables.
+The next rendering step is a real water pass, then physics integration with Rapier3D. The codebase compiles with 0 errors and 50 warnings.

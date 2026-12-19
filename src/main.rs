@@ -14,7 +14,7 @@ fn main() -> Result<()> {
     tracing::info!("Starting FreeRoam v0.1.0");
 
     // Create and run application
-    let mut app = App::new()?;
+    let app = App::new()?;
     app.run()?;
 
     tracing::info!("Shutting down gracefully");

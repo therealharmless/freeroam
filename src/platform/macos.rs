@@ -3,7 +3,7 @@
 use crate::engine::config::GraphicsBackend;
 use anyhow::Result;
 use std::path::PathBuf;
-use tracing::{info, debug};
+use tracing::info;
 
 /// macOS platform initialization
 pub fn init() -> Result<()> {
@@ -157,7 +157,7 @@ pub mod gamepad {
         pub right_thumb: bool,
     }
 
-    pub fn get_state(controller_index: usize) -> Option<GamepadState> {
+    pub fn get_state(_controller_index: usize) -> Option<GamepadState> {
         // Would use GameController framework
         // Placeholder implementation
         None

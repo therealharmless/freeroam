@@ -1,10 +1,10 @@
 //! Physics world management using Jolt Physics (disabled - requires CMake)
 
 // use jolt_physics::*;
-use glam::{Vec3, Quat, Mat4};
+use glam::{Vec3, Quat};
 use anyhow::Result;
 use std::collections::HashMap;
-use tracing::{info, debug};
+use tracing::info;
 
 // Type definitions for physics layers (simplified since Jolt is disabled)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,7 +98,7 @@ pub mod shapes {
         Shape::height_field(heights, width, height, scale)
     }
 
-    pub fn compound_shape(shapes: &[(ShapeRef, Vec3, Quat)]) -> ShapeRef {
+    pub fn compound_shape(_shapes: &[(ShapeRef, Vec3, Quat)]) -> ShapeRef {
         ShapeRef
     }
 }
@@ -211,7 +211,7 @@ impl PhysicsWorld {
     pub fn create_static_body(
         &mut self,
         _shape: ShapeRef,
-        position: Vec3,
+        _position: Vec3,
         _rotation: Quat,
         layer: PhysicsLayer,
     ) -> BodyID {
@@ -234,7 +234,7 @@ impl PhysicsWorld {
     pub fn create_dynamic_body(
         &mut self,
         _shape: ShapeRef,
-        position: Vec3,
+        _position: Vec3,
         _rotation: Quat,
         layer: PhysicsLayer,
         _mass: f32,
@@ -258,7 +258,7 @@ impl PhysicsWorld {
     pub fn create_kinematic_body(
         &mut self,
         _shape: ShapeRef,
-        position: Vec3,
+        _position: Vec3,
         _rotation: Quat,
         layer: PhysicsLayer,
     ) -> BodyID {
@@ -284,7 +284,7 @@ impl PhysicsWorld {
 
     /// Get body position and rotation (simplified)
     pub fn get_body_transform(&self, body_id: BodyID) -> Option<(Vec3, Quat)> {
-        self.bodies.get(&body_id).map(|body| {
+        self.bodies.get(&body_id).map(|_body| {
             // Return a dummy position for now
             (Vec3::ZERO, Quat::IDENTITY)
         })

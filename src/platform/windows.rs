@@ -3,7 +3,7 @@
 use crate::engine::config::GraphicsBackend;
 use anyhow::Result;
 use std::path::PathBuf;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Windows platform initialization
 pub fn init() -> anyhow::Result<()> {
@@ -73,12 +73,12 @@ fn vulkan_supported() -> bool {
 }
 
 /// Windows-specific file dialogs
-pub fn open_file_dialog(filter: &str) -> Option<PathBuf> {
+pub fn open_file_dialog(_filter: &str) -> Option<PathBuf> {
     // Would use Windows File Dialog (IFileDialog)
     None
 }
 
-pub fn save_file_dialog(filter: &str) -> Option<PathBuf> {
+pub fn save_file_dialog(_filter: &str) -> Option<PathBuf> {
     // Would use Windows File Dialog (IFileDialog)
     None
 }
@@ -111,12 +111,12 @@ impl HighResolutionTimer {
     pub fn new() -> Self {
         let mut frequency = 0i64;
         unsafe {
-            windows::Win32::System::Performance::QueryPerformanceFrequency(&mut frequency);
+            let _ = windows::Win32::System::Performance::QueryPerformanceFrequency(&mut frequency);
         }
 
         let mut start = 0i64;
         unsafe {
-            windows::Win32::System::Performance::QueryPerformanceCounter(&mut start);
+            let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut start);
         }
 
         Self { frequency, start }
@@ -125,7 +125,7 @@ impl HighResolutionTimer {
     pub fn elapsed_seconds(&self) -> f64 {
         let mut current = 0i64;
         unsafe {
-            windows::Win32::System::Performance::QueryPerformanceCounter(&mut current);
+            let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut current);
         }
         (current - self.start) as f64 / self.frequency as f64
     }

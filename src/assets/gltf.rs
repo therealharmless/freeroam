@@ -1,15 +1,14 @@
 //! glTF 2.0 loader
 
-use crate::assets::manager::{Asset, AssetLoader, AnyAsset, AssetManager, ModelAsset, MeshData, MaterialData, NodeData, AnimationData, AnimationChannel, TextureAsset, AlphaMode, Handle};
+use crate::assets::manager::{AssetLoader, AnyAsset, AssetManager, ModelAsset, MeshData, MaterialData, NodeData, AnimationData, AnimationChannel, TextureAsset, AlphaMode, Handle};
 use crate::assets::texture::TextureLoader;
-use crate::graphics::Renderer;
 use wgpu::*;
 use wgpu::util::DeviceExt;
 use anyhow::Result;
 use std::sync::Arc;
 use std::path::Path;
-use gltf::{Document, Gltf, Mesh, Primitive, Semantic, Accessor, buffer::View as BufferView, image::Format};
-use tracing::{info, debug, warn};
+use gltf::{Document, Primitive};
+use tracing::info;
 
 /// glTF loader
 pub struct GltfLoader {
@@ -72,7 +71,7 @@ impl GltfLoader {
         })
     }
 
-    fn load_textures(&self, doc: &Document, images: &[gltf::image::Data], base_path: &Path, asset_manager: &mut AssetManager) -> Result<Vec<Option<Handle<TextureAsset>>>> {
+    fn load_textures(&self, doc: &Document, images: &[gltf::image::Data], _base_path: &Path, asset_manager: &mut AssetManager) -> Result<Vec<Option<Handle<TextureAsset>>>> {
         let mut texture_handles = Vec::with_capacity(doc.textures().len());
 
         for texture in doc.textures() {
@@ -100,8 +99,8 @@ impl GltfLoader {
         &self,
         primitive: &Primitive,
         buffers: &[gltf::buffer::Data],
-        texture_handles: &[Option<Handle<TextureAsset>>],
-        doc: &Document,
+        _texture_handles: &[Option<Handle<TextureAsset>>],
+        _doc: &Document,
     ) -> Result<MeshData> {
         let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
 
@@ -136,11 +135,11 @@ impl GltfLoader {
             .unwrap_or_else(|| vec![[1.0, 1.0, 1.0, 1.0]; positions.len()]);
 
         // Read joints and weights for skinning
-        let joints: Vec<[u16; 4]> = reader.read_joints(0)
+        let _joints: Vec<[u16; 4]> = reader.read_joints(0)
             .map(|j| j.into_u16().collect())
             .unwrap_or_else(|| vec![[0, 0, 0, 0]; positions.len()]);
 
-        let weights: Vec<[f32; 4]> = reader.read_weights(0)
+        let _weights: Vec<[f32; 4]> = reader.read_weights(0)
             .map(|w| w.into_f32().collect())
             .unwrap_or_else(|| vec![[1.0, 0.0, 0.0, 0.0]; positions.len()]);
 
@@ -270,8 +269,8 @@ impl GltfLoader {
     fn load_node(
         &self,
         node: &gltf::Node,
-        doc: &Document,
-        buffers: &[gltf::buffer::Data],
+        _doc: &Document,
+        _buffers: &[gltf::buffer::Data],
     ) -> Result<NodeData> {
         let (translation, rotation, scale) = node.transform().decomposed();
 
@@ -297,7 +296,7 @@ impl GltfLoader {
     fn load_animation(
         &self,
         animation: &gltf::Animation,
-        doc: &Document,
+        _doc: &Document,
         buffers: &[gltf::buffer::Data],
     ) -> Result<AnimationData> {
         let mut channels = Vec::new();
@@ -402,7 +401,7 @@ impl GltfLoader {
 }
 
 impl AssetLoader for GltfLoader {
-    fn load(&self, bytes: &[u8], device: &Device, queue: &Queue) -> Result<Box<dyn AnyAsset>> {
+    fn load(&self, _bytes: &[u8], _device: &Device, _queue: &Queue) -> Result<Box<dyn AnyAsset>> {
         // For loading from bytes, we'd need to write to temp file or use gltf::Gltf::from_slice
         // This is a simplified version - in practice would handle embedded buffers
         Err(anyhow::anyhow!("GLTF loading from bytes not implemented, use load_gltf(path)"))
@@ -415,11 +414,11 @@ impl AssetLoader for GltfLoader {
 
 /// Load glTF with embedded resources
 pub fn load_gltf_from_bytes(
-    device: &Device,
-    queue: &Queue,
+    _device: &Device,
+    _queue: &Queue,
     bytes: &[u8],
 ) -> Result<ModelAsset> {
-    let gltf = gltf::Gltf::from_slice(bytes)?;
+    let _gltf = gltf::Gltf::from_slice(bytes)?;
     // Would need to handle embedded buffers/images
     Err(anyhow::anyhow!("Not fully implemented"))
 }
@@ -513,10 +512,10 @@ fn sample_channel<T: Copy>(channel: &[(f32, T)], time: f32) -> T {
     // Find keyframes
     for i in 0..channel.len() - 1 {
         let (t1, v1) = channel[i];
-        let (t2, v2) = channel[i + 1];
+        let (t2, _v2) = channel[i + 1];
 
         if time >= t1 && time <= t2 {
-            let t = (time - t1) / (t2 - t1);
+            let _t = (time - t1) / (t2 - t1);
             // Would need proper interpolation for each type
             return v1; // Simplified
         }

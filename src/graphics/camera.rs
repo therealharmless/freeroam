@@ -283,7 +283,7 @@ impl CameraController {
         }
     }
 
-    fn update_orbit(&mut self, camera: &mut Camera, dt: f32, input: &CameraInput) {
+    fn update_orbit(&mut self, camera: &mut Camera, _dt: f32, input: &CameraInput) {
         // Orbit rotation
         if input.mouse_delta != Vec2::ZERO && input.right_mouse_down {
             camera.rotation.x -= input.mouse_delta.x * self.rotation_speed;

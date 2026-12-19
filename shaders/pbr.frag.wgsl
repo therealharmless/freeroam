@@ -378,7 +378,12 @@ fn shadow_factor(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
             sum += textureSampleCompareLevel(shadow_map, shadow_sampler_, uv + offset, depth);
         }
     }
-    return sum / 9.0;
+    let lit = sum / 9.0;
+
+    // Fade to fully lit near the shadow box edge so the boundary is soft
+    let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    let fade = smoothstep(0.0, 0.05, edge);
+    return mix(1.0, lit, fade);
 }
 
 // Screen-space ambient occlusion (SSAO)

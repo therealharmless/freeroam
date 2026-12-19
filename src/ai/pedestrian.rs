@@ -1,14 +1,13 @@
 //! Pedestrian AI system
 
-use crate::ai::behavior_tree::{BehaviorTree, BehaviorTreeBuilder, Blackboard, NodeStatus};
+use crate::ai::behavior_tree::{BehaviorTree, Blackboard, NodeStatus};
 use crate::ai::navmesh::{NavMesh, NavPath};
 use crate::physics::world::PhysicsWorld;
-use glam::{Vec3, Quat};
+use glam::Vec3;
 use anyhow::Result;
-use rand::{Rng, SeedableRng};
+use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 use std::collections::HashMap;
-use tracing::{debug, info};
 
 /// Pedestrian types
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -89,10 +88,10 @@ impl PedestrianAI {
     pub fn new(
         pedestrian_type: PedestrianType,
         position: Vec3,
-        nav_mesh: &NavMesh,
+        _nav_mesh: &NavMesh,
         seed: u64,
     ) -> Result<Self> {
-        let mut rng = <ChaCha8Rng as rand::SeedableRng>::seed_from_u64(seed);
+        let rng = <ChaCha8Rng as rand::SeedableRng>::seed_from_u64(seed);
 
         // Set stats based on type
         let (max_speed, max_health, view_dist) = match pedestrian_type {
@@ -150,17 +149,17 @@ impl PedestrianAI {
                 let combat = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Combat", vec![
                     Box::new(crate::ai::behavior_tree::ConditionNode::new("Has Threat", |bb| bb.get_entity("threat_target").is_some())),
                     Box::new(crate::ai::behavior_tree::ConditionNode::new("In Range", |bb| bb.get_float("distance_to_threat").unwrap_or(f32::MAX) < 15.0)),
-                    Box::new(crate::ai::behavior_tree::ActionNode::new("Attack", |bb, dt| {
+                    Box::new(crate::ai::behavior_tree::ActionNode::new("Attack", |_bb, _dt| {
                         NodeStatus::Running
                     })),
                 ]));
                 let patrol = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Patrol", vec![
                     Box::new(crate::ai::behavior_tree::ConditionNode::new("Has Patrol Route", |bb| bb.get_vec3("patrol_target").is_some())),
-                    Box::new(crate::ai::behavior_tree::ActionNode::new("Follow Patrol", |bb, dt| {
+                    Box::new(crate::ai::behavior_tree::ActionNode::new("Follow Patrol", |_bb, _dt| {
                         NodeStatus::Running
                     })),
                 ]));
-                let idle = Box::new(crate::ai::behavior_tree::ActionNode::new("Idle", |bb, dt| {
+                let idle = Box::new(crate::ai::behavior_tree::ActionNode::new("Idle", |_bb, _dt| {
                     NodeStatus::Running
                 }));
                 Box::new(crate::ai::behavior_tree::SelectorNode::with_children("Police Root", vec![combat, patrol, idle]))
@@ -169,17 +168,17 @@ impl PedestrianAI {
                 let combat = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Combat", vec![
                     Box::new(crate::ai::behavior_tree::ConditionNode::new("Has Threat", |bb| bb.get_entity("threat_target").is_some())),
                     Box::new(crate::ai::behavior_tree::ConditionNode::new("In Range", |bb| bb.get_float("distance_to_threat").unwrap_or(f32::MAX) < 15.0)),
-                    Box::new(crate::ai::behavior_tree::ActionNode::new("Attack", |bb, dt| {
+                    Box::new(crate::ai::behavior_tree::ActionNode::new("Attack", |_bb, _dt| {
                         NodeStatus::Running
                     })),
                 ]));
                 let territory = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Territory", vec![
                     Box::new(crate::ai::behavior_tree::ConditionNode::new("In Territory", |bb| bb.get_bool("in_territory").unwrap_or(false))),
-                    Box::new(crate::ai::behavior_tree::ActionNode::new("Guard Territory", |bb, dt| {
+                    Box::new(crate::ai::behavior_tree::ActionNode::new("Guard Territory", |_bb, _dt| {
                         NodeStatus::Running
                     })),
                 ]));
-                let idle = Box::new(crate::ai::behavior_tree::ActionNode::new("Idle", |bb, dt| {
+                let idle = Box::new(crate::ai::behavior_tree::ActionNode::new("Idle", |_bb, _dt| {
                     NodeStatus::Running
                 }));
                 Box::new(crate::ai::behavior_tree::SelectorNode::with_children("Gang Root", vec![combat, territory, idle]))
@@ -187,29 +186,29 @@ impl PedestrianAI {
             _ => {
                 let flee = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Flee", vec![
                     Box::new(crate::ai::behavior_tree::ConditionNode::new("Is Threatened", |bb| bb.get_bool("is_threatened").unwrap_or(false))),
-                    Box::new(crate::ai::behavior_tree::ActionNode::new("Find Flee Target", |bb, dt| {
+                    Box::new(crate::ai::behavior_tree::ActionNode::new("Find Flee Target", |_bb, _dt| {
                         NodeStatus::Success
                     })),
-                    Box::new(crate::ai::behavior_tree::ActionNode::new("Flee", |bb, dt| {
+                    Box::new(crate::ai::behavior_tree::ActionNode::new("Flee", |_bb, _dt| {
                         NodeStatus::Running
                     })),
                 ]));
                 let cower = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Cower", vec![
                     Box::new(crate::ai::behavior_tree::ConditionNode::new("Cornered", |bb| bb.get_bool("cornered").unwrap_or(false))),
-                    Box::new(crate::ai::behavior_tree::ActionNode::new("Cower", |bb, dt| {
+                    Box::new(crate::ai::behavior_tree::ActionNode::new("Cower", |_bb, _dt| {
                         NodeStatus::Running
                     })),
                 ]));
                 let wander = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Wander", vec![
                     Box::new(crate::ai::behavior_tree::ConditionNode::new("Should Wander", |bb| bb.get_float("wander_timer").unwrap_or(0.0) <= 0.0)),
-                    Box::new(crate::ai::behavior_tree::ActionNode::new("Pick Wander Target", |bb, dt| {
+                    Box::new(crate::ai::behavior_tree::ActionNode::new("Pick Wander Target", |_bb, _dt| {
                         NodeStatus::Success
                     })),
-                    Box::new(crate::ai::behavior_tree::ActionNode::new("Walk To Target", |bb, dt| {
+                    Box::new(crate::ai::behavior_tree::ActionNode::new("Walk To Target", |_bb, _dt| {
                         NodeStatus::Running
                     })),
                 ]));
-                let idle = Box::new(crate::ai::behavior_tree::ActionNode::new("Idle", |bb, dt| {
+                let idle = Box::new(crate::ai::behavior_tree::ActionNode::new("Idle", |_bb, _dt| {
                     NodeStatus::Running
                 }));
                 Box::new(crate::ai::behavior_tree::SelectorNode::with_children("Civilian Root", vec![flee, cower, wander, idle]))
@@ -223,7 +222,7 @@ impl PedestrianAI {
     pub fn update(
         &mut self,
         dt: f32,
-        physics_world: &mut PhysicsWorld,
+        _physics_world: &mut PhysicsWorld,
         nav_mesh: &NavMesh,
         position: Vec3,
         velocity: Vec3,
@@ -238,7 +237,7 @@ impl PedestrianAI {
         self.blackboard.set_float("dt", dt);
 
         // Run behavior tree
-        let status = self.behavior_tree.tick(dt);
+        let _status = self.behavior_tree.tick(dt);
 
         // Extract output from blackboard
         let output = self.extract_output(position, velocity, dt);
@@ -258,7 +257,7 @@ impl PedestrianAI {
     fn update_perception(&mut self, position: Vec3, nearby_entities: &[(u64, Vec3, PedestrianType)]) {
         let mut closest_threat: Option<(u64, f32)> = None;
         let mut is_threatened = false;
-        let mut cornered = false;
+        let cornered;
 
         for (id, entity_pos, entity_type) in nearby_entities {
             let dist = (position - *entity_pos).length();
@@ -311,7 +310,7 @@ impl PedestrianAI {
         self.path_update_timer = 1.0; // Update every second
     }
 
-    fn extract_output(&self, position: Vec3, velocity: Vec3, dt: f32) -> PedestrianOutput {
+    fn extract_output(&self, position: Vec3, _velocity: Vec3, _dt: f32) -> PedestrianOutput {
         let mut output = PedestrianOutput {
             move_direction: Vec3::ZERO,
             target_velocity: Vec3::ZERO,

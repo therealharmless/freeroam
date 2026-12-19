@@ -1,16 +1,15 @@
 //! Police AI system for wanted level response
 
-use crate::ai::behavior_tree::{BehaviorTree, BehaviorTreeBuilder, Blackboard, NodeStatus};
+use crate::ai::behavior_tree::{BehaviorTree, Blackboard, NodeStatus};
 use crate::ai::navmesh::{NavMesh, NavPath};
-use crate::physics::vehicle::{VehiclePhysics, VehicleInput, VehicleState};
+use crate::physics::vehicle::VehicleInput;
 use crate::physics::world::PhysicsWorld;
-use crate::gameplay::wanted::{WantedLevel, PoliceVehicleType, PoliceWeapon, CrimeType};
-use glam::{Vec3, Quat};
+use crate::gameplay::wanted::{WantedLevel, PoliceWeapon, CrimeType};
+use glam::Vec3;
 use anyhow::Result;
-use rand::{Rng, SeedableRng};
+use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::collections::{HashMap, VecDeque};
-use tracing::{debug, info};
 
 /// Police unit types
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,11 +111,11 @@ impl PoliceAI {
     pub fn new(
         unit_type: PoliceUnitType,
         position: Vec3,
-        nav_mesh: &NavMesh,
+        _nav_mesh: &NavMesh,
         wanted_level: WantedLevel,
         seed: u64,
     ) -> Result<Self> {
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let rng = ChaCha8Rng::seed_from_u64(seed);
 
         // Set equipment based on unit type and wanted level
         let (weapons, has_spikes, has_heli) = Self::equipment_for(unit_type, wanted_level);
@@ -165,7 +164,7 @@ impl PoliceAI {
         (weapons, has_spikes, has_heli)
     }
 
-    fn create_behavior_tree(unit_type: PoliceUnitType) -> BehaviorTree {
+    fn create_behavior_tree(_unit_type: PoliceUnitType) -> BehaviorTree {
         // Use direct node construction since the builder API changed
         let root = Box::new(crate::ai::behavior_tree::SelectorNode::with_children("Police Root", vec![
             Self::arrest_branch(),
@@ -183,20 +182,20 @@ impl PoliceAI {
         Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Arrest", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Near Suspect", |bb| bb.get_float("distance_to_suspect").unwrap_or(f32::MAX) < 3.0)),
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Suspect Stopped", |bb| bb.get_float("suspect_speed").unwrap_or(f32::MAX) < 1.0)),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Arrest", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Arrest", |_bb, _dt| NodeStatus::Running)),
         ]))
     }
 
     fn pursuit_branch() -> Box<dyn crate::ai::behavior_tree::BehaviorNode> {
         let pit_maneuver = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("PIT Maneuver", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Can PIT", |bb| bb.get_bool("can_pit").unwrap_or(false))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Execute PIT", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Execute PIT", |_bb, _dt| NodeStatus::Running)),
         ]));
         let ram = Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Ram", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Aggressive Mode", |bb| bb.get_bool("aggressive").unwrap_or(false))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Ram Suspect", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Ram Suspect", |_bb, _dt| NodeStatus::Running)),
         ]));
-        let standard_pursuit = Box::new(crate::ai::behavior_tree::ActionNode::new("Standard Pursuit", |bb, dt| NodeStatus::Running));
+        let standard_pursuit = Box::new(crate::ai::behavior_tree::ActionNode::new("Standard Pursuit", |_bb, _dt| NodeStatus::Running));
 
         let tactics = Box::new(crate::ai::behavior_tree::SelectorNode::with_children("Pursuit Tactics", vec![pit_maneuver, ram, standard_pursuit]));
 
@@ -209,28 +208,28 @@ impl PoliceAI {
     fn roadblock_branch() -> Box<dyn crate::ai::behavior_tree::BehaviorNode> {
         Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Roadblock", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Should Roadblock", |bb| bb.get_bool("setup_roadblock").unwrap_or(false))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Position Roadblock", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Position Roadblock", |_bb, _dt| NodeStatus::Running)),
         ]))
     }
 
     fn investigate_branch() -> Box<dyn crate::ai::behavior_tree::BehaviorNode> {
         Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Investigate", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Has Crime Scene", |bb| bb.get_vec3("crime_position").is_some())),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Investigate", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Investigate", |_bb, _dt| NodeStatus::Running)),
         ]))
     }
 
     fn patrol_branch() -> Box<dyn crate::ai::behavior_tree::BehaviorNode> {
         Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Patrol", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Has Patrol Route", |bb| bb.get_vec3("patrol_target").is_some())),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Patrol", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Patrol", |_bb, _dt| NodeStatus::Running)),
         ]))
     }
 
     fn return_branch() -> Box<dyn crate::ai::behavior_tree::BehaviorNode> {
         Box::new(crate::ai::behavior_tree::SequenceNode::with_children("Return", vec![
             Box::new(crate::ai::behavior_tree::ConditionNode::new("Should Return", |bb| bb.get_bool("return_to_station").unwrap_or(false))),
-            Box::new(crate::ai::behavior_tree::ActionNode::new("Return to Station", |bb, dt| NodeStatus::Running)),
+            Box::new(crate::ai::behavior_tree::ActionNode::new("Return to Station", |_bb, _dt| NodeStatus::Running)),
         ]))
     }
 
@@ -238,14 +237,14 @@ impl PoliceAI {
     pub fn update(
         &mut self,
         dt: f32,
-        physics_world: &mut PhysicsWorld,
+        _physics_world: &mut PhysicsWorld,
         nav_mesh: &NavMesh,
         position: Vec3,
         velocity: Vec3,
         player_position: Option<Vec3>,
-        player_velocity: Option<Vec3>,
+        _player_velocity: Option<Vec3>,
         wanted_level: WantedLevel,
-        nearby_police: &[(u64, Vec3, PoliceUnitType)],
+        _nearby_police: &[(u64, Vec3, PoliceUnitType)],
     ) -> PoliceOutput {
         // Update blackboard
         self.blackboard.set_vec3("position", position);
@@ -263,7 +262,7 @@ impl PoliceAI {
         }
 
         // Run behavior tree
-        let status = self.behavior_tree.tick(dt);
+        let _status = self.behavior_tree.tick(dt);
 
         // Extract output
         let output = self.extract_output(position, velocity, dt, wanted_level);
@@ -297,9 +296,9 @@ impl PoliceAI {
     fn extract_output(
         &self,
         position: Vec3,
-        velocity: Vec3,
-        dt: f32,
-        wanted_level: WantedLevel,
+        _velocity: Vec3,
+        _dt: f32,
+        _wanted_level: WantedLevel,
     ) -> PoliceOutput {
         let mut output = PoliceOutput {
             input: VehicleInput::default(),
@@ -533,7 +532,7 @@ impl PoliceDispatcher {
                 .map(|(other_id, (pos, u_type))| (*other_id, *pos, *u_type))
                 .collect();
 
-            let output = unit.update(
+            let _output = unit.update(
                 dt,
                 physics_world,
                 nav_mesh,
@@ -546,7 +545,7 @@ impl PoliceDispatcher {
             );
 
             // Apply output to vehicle if present
-            if let Some(vehicle_id) = unit.vehicle_id {
+            if let Some(_vehicle_id) = unit.vehicle_id {
                 // Would apply to vehicle physics
             }
 
@@ -594,9 +593,9 @@ impl PoliceDispatcher {
     fn process_backup_requests(
         &mut self,
         dt: f32,
-        physics_world: &mut PhysicsWorld,
-        nav_mesh: &NavMesh,
-        wanted_level: WantedLevel,
+        _physics_world: &mut PhysicsWorld,
+        _nav_mesh: &NavMesh,
+        _wanted_level: WantedLevel,
     ) {
         let mut completed = Vec::new();
 
@@ -713,7 +712,7 @@ impl PoliceDispatcher {
         });
     }
 
-    pub fn check_spike_strip(&self, position: Vec3, velocity: Vec3) -> bool {
+    pub fn check_spike_strip(&self, position: Vec3, _velocity: Vec3) -> bool {
         for strip in &self.spike_strips {
             if strip.active {
                 let to_strip = position - strip.position;

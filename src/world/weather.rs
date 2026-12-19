@@ -1,11 +1,9 @@
 //! Weather and time-of-day system
 
-use glam::{Vec3, Vec4};
-use anyhow::Result;
+use glam::Vec3;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use std::collections::HashMap;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Weather configuration
 #[derive(Debug, Clone)]
@@ -155,7 +153,7 @@ impl WeatherSystem {
     pub fn new(config: WeatherConfig) -> Self {
         info!("Initializing weather system");
 
-        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        let rng = ChaCha8Rng::seed_from_u64(42);
 
         // Default weather schedule
         let weather_schedule = vec![

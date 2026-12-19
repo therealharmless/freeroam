@@ -3,7 +3,7 @@
 use glam::{Vec3, Mat4};
 use anyhow::Result;
 use std::collections::HashMap;
-use tracing::{debug, info};
+use tracing::info;
 
 /// LOD configuration
 #[derive(Debug, Clone)]
@@ -155,7 +155,7 @@ impl LODSystem {
     pub fn select_lod(
         &mut self,
         object_id: u64,
-        model_name: &str,
+        _model_name: &str,
         world_position: Vec3,
         world_bounds: [Vec3; 2],
         screen_size: f32,
@@ -313,7 +313,7 @@ impl LODSystem {
     }
 
     /// Get HLOD for distance
-    pub fn get_hlod(&self, distance: f32) -> Option<&HLODCluster> {
+    pub fn get_hlod(&self, _distance: f32) -> Option<&HLODCluster> {
         // Find appropriate cluster for camera position
         // This is simplified - real implementation would use spatial index
         self.hlod_clusters.values().next()
@@ -331,7 +331,7 @@ impl LODSystem {
             return 0.0;
         }
 
-        let ndc = Vec3::new(clip.x, clip.y, clip.z) / clip.w;
+        let _ndc = Vec3::new(clip.x, clip.y, clip.z) / clip.w;
 
         // Approximate screen size using projection's first row x component
         let projected_radius = radius * projection.x_axis.x / clip.w.abs();
@@ -345,7 +345,7 @@ impl LODSystem {
         }
 
         let next_dist = self.config.distances[lod as usize];
-        let current_dist = if lod as u32 == 0 { 0.0 } else { self.config.distances[lod as usize - 1] };
+        let _current_dist = if lod as u32 == 0 { 0.0 } else { self.config.distances[lod as usize - 1] };
         let fade_start = next_dist - self.config.fade_distance;
 
         if distance < fade_start {

@@ -7,12 +7,9 @@ use crate::assets::manager::AssetManager;
 use crate::ai::navmesh::NavMesh;
 use crate::world::streaming::WorldStreamer;
 use crate::engine::time::Time;
-use crate::engine::config::Config;
-use glam::Vec3;
 use std::collections::HashMap;
 use std::sync::Arc;
-use wgpu::{Device, Queue, TextureView};
-use slotmap::SlotMap;
+use wgpu::{Device, Queue};
 
 slotmap::new_key_type! { pub struct ResourceId; }
 

@@ -6,7 +6,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tracing::{info, debug, warn};
+use tracing::{info, debug};
 
 /// Asset handle for type-safe asset references
 pub struct Handle<T> {

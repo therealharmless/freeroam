@@ -42,11 +42,13 @@ All casters use the same `light_view_proj`, so terrain and cubes share one depth
 - It transforms the point with `light_view_proj`, converts to UV, and compares with `textureSampleCompareLevel` at LOD 0.
 - Depth bias: `SHADOW_DEPTH_BIAS = 0.001`.
 - 3x3 PCF with 0.75-texel offsets. The result is the average of the 9 samples.
+- Edge fade: the lit value blends to 1.0 (fully lit) over the outer 5 percent of the shadow box. The boundary is soft instead of a hard line.
 
 ### PBR objects (`shaders/pbr.frag.wgsl`)
 
 - `shadow_factor()` works the same way with `SHADOW_NORMAL_BIAS = 0.15` and the same depth bias and 3x3 PCF.
 - The result multiplies the sun radiance. A small ambient term (`albedo * 0.12`) keeps shadowed faces from going black.
+- The same edge fade applies: fully lit over the outer 5 percent of the shadow box.
 
 ### Sampler note
 
@@ -84,4 +86,4 @@ Shadowed regions then show as dark gray on the cubes.
 
 - One cascade only. The box moves with the camera, so distant objects outside 400 m get no shadow.
 - No front-face culling in the shadow pass. Clay-acne is avoided with bias instead.
-- The shadow map has a hard edge at the box boundary.
+- The shadow fades out over the last 5 percent of the box, so shadows near the box edge get weaker.

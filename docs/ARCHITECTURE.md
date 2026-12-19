@@ -43,15 +43,17 @@ Each frame, `App` does these steps:
 1. **Terrain update**: update visible terrain tiles and upload mesh buffers.
 2. **Uniform update**: camera, light, global and shadow matrices are written to their buffers.
 3. **Shadow pass**: render terrain and object depth from the sun into one depth texture.
-4. **Geometry pass**: draw the test cube and the colored cubes with the PBR pipeline into the HDR target (`Rgba16Float`).
+4. **Geometry pass**: draw the test cube and the colored cubes with the PBR pipeline into the HDR target (`Rgba16Float`). With MSAA on (default 4x), this target is multisampled.
 5. **Terrain pass**: draw terrain tiles into the same HDR target with the terrain pipeline.
-6. **Sky pass**: full-screen sky triangle with depth test at the far plane.
+6. **Sky pass**: full-screen sky triangle with depth test at the far plane. This is the last scene pass, so the multisampled target resolves into the single-sample HDR texture here.
 7. **Post-processing**:
-   - FXAA pass (HDR target to the FXAA target),
+   - FXAA pass (resolved HDR texture to the FXAA target),
    - bloom extract and two blur pairs on half-resolution targets,
    - final pass: combine scene and bloom, tonemap, grade, vignette and grain to the swapchain.
 
 The deferred lighting pass and the transparent pass exist as empty functions for now.
+
+MSAA: the PBR, wireframe, terrain and sky pipelines use `config.msaa_samples` (default 4). The depth target, HDR targets and pipelines all use the same sample count. When MSAA is on, the geometry, terrain and sky passes share one multisampled color and depth target. The resolve runs at the end of the sky pass.
 
 ## Bind groups
 
@@ -94,7 +96,7 @@ Defaults:
 
 - window 1920x1080, resizable, cursor grabbed
 - DX12 backend on Windows, auto elsewhere
-- `msaa_samples = 1`
+- `msaa_samples = 4` (set to 1 to turn MSAA off)
 - shadow map 2048, sun intensity 3.0
 - terrain tile size 256 m, 65x65 grid per tile, height scale 250
 

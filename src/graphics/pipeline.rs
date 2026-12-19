@@ -90,6 +90,7 @@ impl PipelineManager {
             &light_bind_group_layout,
             &global_bind_group_layout,
             &material_bind_group_layout,
+            &shadow_bind_group_layout,
             &pbr_vertex,
             &pbr_fragment,
             config,
@@ -103,6 +104,7 @@ impl PipelineManager {
             &global_bind_group_layout,
             &sky_vertex,
             &sky_fragment,
+            config.msaa_samples,
         )?;
 
         let post_pipeline = Self::create_post_pipeline(
@@ -209,6 +211,7 @@ impl PipelineManager {
             &self.light_bind_group_layout,
             &self.global_bind_group_layout,
             &self.material_bind_group_layout,
+            &self.shadow_bind_group_layout,
             &self.pbr_vertex,
             &self.pbr_fragment,
             &self.config,
@@ -222,6 +225,7 @@ impl PipelineManager {
             &self.global_bind_group_layout,
             &self.sky_vertex,
             &self.sky_fragment,
+            self.config.msaa_samples,
         )?;
 
         self.post_pipeline = Self::create_post_pipeline(
@@ -631,14 +635,15 @@ impl PipelineManager {
         light_layout: &BindGroupLayout,
         global_layout: &BindGroupLayout,
         material_layout: &BindGroupLayout,
+        shadow_layout: &BindGroupLayout,
         vertex_shader: &ShaderModule,
         fragment_shader: &ShaderModule,
         config: &GraphicsConfig,
     ) -> Result<RenderPipeline> {
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("Wireframe Pipeline Layout"),
-            // Uses the PBR shaders, so the layout mirrors the PBR pipeline (group 3 holds the model matrix)
-            bind_group_layouts: &[camera_layout, light_layout, global_layout, material_layout],
+            // Uses the PBR shaders, so the layout mirrors the PBR pipeline (groups 3 and 4 hold material and shadow data)
+            bind_group_layouts: &[camera_layout, light_layout, global_layout, material_layout, shadow_layout],
             push_constant_ranges: &[],
         });
 
@@ -697,6 +702,7 @@ impl PipelineManager {
         global_layout: &BindGroupLayout,
         vertex_shader: &ShaderModule,
         fragment_shader: &ShaderModule,
+        msaa_samples: u32,
     ) -> Result<RenderPipeline> {
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("Sky Pipeline Layout"),
@@ -742,7 +748,7 @@ impl PipelineManager {
                 bias: DepthBiasState::default(),
             }),
             multisample: MultisampleState {
-                count: 1,
+                count: msaa_samples,
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },

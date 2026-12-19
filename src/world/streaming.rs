@@ -1,13 +1,12 @@
 //! World streaming system for open world
 
 use crate::graphics::camera::Camera;
-use glam::{Vec2, Vec3};
+use glam::Vec3;
 use anyhow::Result;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
-use tracing::{info, debug};
+use tracing::info;
 
 /// Streaming configuration
 #[derive(Debug, Clone)]
@@ -211,7 +210,7 @@ impl WorldStreamer {
     }
 
     pub fn start(&mut self) {
-        let shutdown = self.shutdown.clone();
+        let _shutdown = self.shutdown.clone();
         let _config = self.config.clone();
 
         // In a real implementation, this would spawn a worker thread
@@ -314,7 +313,7 @@ impl WorldStreamer {
         self.load_queue.make_contiguous().sort_by_key(|r| r.priority);
     }
 
-    fn process_load_queue(&mut self, dt: f32) {
+    fn process_load_queue(&mut self, _dt: f32) {
         // Process up to 1 request per frame (or more if async)
         let max_per_frame = if self.config.async_loading { 2 } else { 1 };
 
@@ -494,13 +493,13 @@ impl FileChunkProvider {
 
 impl ChunkProvider for FileChunkProvider {
     fn load_chunk(&self, coord: ChunkCoord) -> Result<ChunkData> {
-        let path = self.chunk_path(coord);
+        let _path = self.chunk_path(coord);
         // Load from file
         Err(anyhow::anyhow!("Not implemented"))
     }
 
     fn save_chunk(&self, chunk: &ChunkData) -> Result<()> {
-        let path = self.chunk_path(chunk.coord);
+        let _path = self.chunk_path(chunk.coord);
         // Save to file
         Err(anyhow::anyhow!("Not implemented"))
     }

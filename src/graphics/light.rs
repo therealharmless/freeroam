@@ -1,6 +1,6 @@
 //! Lighting system
 
-use glam::{Vec3, Vec4, Mat4};
+use glam::{Vec3, Mat4};
 
 /// Light type
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,7 +81,7 @@ impl DirectionalLight {
     }
 
     /// Get projection matrix for shadow mapping
-    pub fn shadow_proj(&self, cascade_index: usize, camera: &crate::graphics::camera::Camera) -> Mat4 {
+    pub fn shadow_proj(&self, cascade_index: usize, _camera: &crate::graphics::camera::Camera) -> Mat4 {
         // Orthographic projection for directional light shadows
         let split_near = if cascade_index == 0 { 0.0 } else { self.cascade_splits[cascade_index - 1] };
         let split_far = self.cascade_splits[cascade_index];
