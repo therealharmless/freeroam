@@ -1,176 +1,185 @@
-# FreeRoam - Project Status Documentation
+# FreeRoam - Project Status
 
-**Last Updated**: 2026-12-18  
-**Status**: Test scene rendering successfully  
+**Last Updated**: 2026-12-19
+**Status**: Test scene rendering with shadows working
 **Platform**: Windows 11, AMD Radeon RX 7800 XT, DX12 backend
 
 ---
 
 ## Project Overview
 
-A GTA IV/V-style open world game engine in Rust using wgpu/winit with:
-- Custom PBR rendering pipeline (deferred shading)
-- Cascaded shadow mapping (2x2 grid on single 2D texture)
-- Sky/atmosphere rendering (Preetham model)
-- Post-processing (FXAA, bloom, tonemapping, vignette, chromatic aberration)
-- ECS architecture with custom component storage
-- Procedural terrain with LOD and biome blending
-- Behavior tree AI for pedestrians, drivers, police
-- 5-star wanted system
+FreeRoam is a GTA-inspired open-world game and engine in Rust using wgpu and winit:
+- Forward PBR rendering into an HDR target (`Rgba16Float`)
+- One sun shadow map (2048 x 2048, 400 m box around the camera)
+- Sky pass (full-screen triangle, depth tested at the far plane)
+- Post-processing chain: FXAA, bloom (extract, two blur pairs), final tonemap and grade pass
+- Procedural terrain with LOD tiles, biome blending and frustum culling
+- ECS module with custom component storage
+- Frameworks and stubs for physics, AI, audio, world streaming and assets
+
+See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/SHADOWS.md](docs/SHADOWS.md) for full detail.
 
 ---
 
-## Current Working State ✅
+## Current Working State
 
-### Rendering Verification Complete
-The test scene renders successfully with:
-- **White test cube** on the sunlit hill at (22.6, 133.9), slightly downhill from the yellow cube, so yellow's cast shadow falls on its top face
-- **5 colored cubes** on the same sunlit hill: red (15, 135), magenta (25, 145), blue (15, 145), yellow (25, 135), green (20, 140)
-- **Default camera** at (26, 75, 113) looking at (21, 54.5, 139.5), FOV 38° — a close view of the cubes from the front, looking down so the top faces and cast shadows are visible
-- **Procedural terrain** with biome-based texturing (sand, grass, dirt, rock)
-- **Free camera controller** (FPS-style, WASD + mouse)
-- **Directional lighting** with one sun shadow map: terrain and test cubes cast shadows into it; terrain and PBR objects receive them (`shaders/shadow_object.vert.wgsl` renders object depth in the same pass)
-- **Shadow lookup**: comparison sampler is LessEqual with explicit LOD 0 (`textureSampleCompareLevel`). The hill near the origin puts the origin in its cast shadow (shadows fall toward -x, -z), so the test cubes are placed on the sunlit hill at (20, 140)
-- **Bias check (low sunlit angle)**: cube cast shadows on terrain and cube-on-cube received shadows were checked from low camera angles on sunlit ground. Edges stay attached at the base and no acne shows, so the bias values stay: terrain depth 0.001 / normal 0.3, PBR depth 0.001 / normal 0.15
-- **Shadow filter**: both shadow lookups use a 3x3 PCF with 0.75-texel offsets. The wider 1.5-texel filter blurred cube-on-cube shadows too much at the low sun angle
-- **Test cube material**: each cube now uses separate 1x1 textures: solid albedo, flat normal (188,188,255), matte non-metal (0,194,0), full AO (white), black emissive. Before, the color texture was bound as emissive too, which clipped every cube to a flat bright color and hid shadows on cube faces. `pbr.frag.wgsl` adds a small ambient fill (albedo * 0.12) so faces in shadow keep their color
+### Test scene
+- **White test cube** at (22.6, 133.9)
+- **5 colored cubes** at red (15, 135), magenta (25, 145), blue (15, 145), yellow (25, 135), green (20, 140)
+- **Default camera** at (26, 75, 113) looking at (21, 54.5, 139.5), FOV 38 degrees
+- **Procedural terrain** with biome-based texturing (sand, grass, dirt, rock), height scale 250
+- **Free camera controller**: WASD or arrow keys, mouse look, Space / C or Ctrl for up / down, Shift to move faster
+- **Directional sun light** at about 28.5 degrees up, direction `(-0.75, -0.45, -0.35)` normalized, intensity 3.0
+- **Cubes cast and receive shadows**: the cubes and the terrain write depth into the same sun shadow map. Terrain and cubes sample it to receive shadows
 
-### Core Systems Functional
+### Shadow notes
+- One sun shadow map owned by `TerrainRenderer`: `Depth32Float`, 2048 x 2048
+- Fitted every frame: center = camera position + flat forward * 80, half extent 200, near 1, far 600
+- Terrain draws first in the shadow pass, then cubes with `shaders/shadow_object.vert.wgsl`
+- Lookup: comparison sampler is `LessEqual`, sampled at LOD 0 with `textureSampleCompareLevel`, 3x3 PCF with 0.75-texel offsets
+- Bias values: terrain depth 0.001 / normal 0.3, PBR depth 0.001 / normal 0.15
+- The origin is in the hill's cast shadow (shadows fall toward -x, -z), so the cubes sit on the sunlit hill near (20, 140)
+- The yellow cube is uphill of the white cube along the shadow line, so its shadow falls on the white cube
+- The old cascade shadow pipeline, the cascade shader, the old cascade module and the dummy light shadow texture were removed
+
+### Cube material notes
+- Each cube uses its own 1x1 sRGB textures: solid albedo, flat normal (188, 188, 255), matte non-metal (0, 194, 0), full occlusion (white) and black emissive
+- `shaders/pbr.frag.wgsl` adds a small ambient fill (`albedo * 0.12`) so faces in shadow keep their color
+
+### Core systems
+
 | System | Status |
 |--------|--------|
-| wgpu/winit initialization | ✅ Working (DX12 backend) |
-| Render loop | ✅ 60 FPS fixed timestep |
-| Camera controller | ✅ Free/Orbit/ThirdPerson modes |
-| PBR pipeline | ✅ Deferred shading with G-buffer |
-| Shadow mapping | ✅ Single sun cascade: terrain + objects cast, terrain + PBR objects receive |
-| Sky/atmosphere | ✅ Preetham model |
-| Post-processing | ✅ FXAA, bloom, tonemapping |
-| Terrain rendering | ✅ LOD, biome blending, frustum culling |
-| Asset manager | ✅ glTF loading stub |
-| ECS | ✅ Custom component storage |
-| Physics | ⚠️ Jolt stubbed, Rapier3D planned |
-| AI | ✅ Behavior tree framework |
-| Audio | ✅ Mixer + spatial stub |
+| wgpu / winit initialization | Working (DX12 backend on Windows) |
+| Render loop | Working, 60 Hz fixed timestep |
+| Camera controller | Working (Free / Orbit / ThirdPerson modes in code) |
+| PBR pipeline | Working: forward PBR into the HDR target |
+| Shadow mapping | Working: one sun shadow map, terrain + cubes cast, terrain + cubes receive |
+| Sky | Working: sky pass runs before post-processing |
+| Post-processing | Working: FXAA, bloom extract + blur, final tonemap / grade / vignette / grain |
+| Terrain rendering | Working: LOD tiles, biome blending, frustum culling, sun shadows |
+| Debug overlay | Working: egui overlay |
+| ECS | Framework with custom component storage |
+| Physics | Stub (Jolt disabled, Rapier3D planned) |
+| AI | Framework: behavior trees and agent types |
+| Audio | Stub: mixer and spatial types, no playback |
+| World streaming / vegetation / weather | Data structures and helpers |
+| Assets | glTF loader and texture helpers, incomplete |
+| Water | Stub, not connected to a pass |
 
 ---
 
 ## Project Structure
 
 ```
-D:\Claude Stuff\
+freeroam/
 ├── Cargo.toml
-├── src/
-│   ├── main.rs                    # Entry point
-│   ├── engine/
-│   │   ├── app.rs                 # Main App struct, event loop, input handling
-│   │   ├── config.rs              # Configuration system (window, graphics, audio, gameplay, debug)
-│   │   ├── time.rs                # Fixed/variable timestep management
-│   │   └── mod.rs
-│   ├── graphics/
-│   │   ├── renderer.rs            # Main renderer, frame management, render passes
-│   │   ├── pipeline.rs            # PipelineManager (PBR, wireframe, shadow, sky, post)
-│   │   ├── camera.rs              # Camera + CameraController (Free/Orbit/ThirdPerson)
-│   │   ├── light.rs               # Directional/Point/Spot lights + shadow mapping
-│   │   ├── sky.rs                 # Sky/atmosphere rendering
-│   │   ├── terrain.rs             # TerrainRenderer with LOD, procedural heightmap
-│   │   ├── water.rs               # Water rendering (stub)
-│   │   ├── debug.rs               # Debug rendering (lines, boxes, spheres, frustums)
-│   │   └── mod.rs
-│   ├── shaders/                   # WGSL shaders (inline in pipeline.rs)
-│   │   ├── pbr.vert.wgsl / .frag.wgsl
-│   │   ├── terrain.vert.wgsl / .frag.wgsl
-│   │   ├── sky.vert.wgsl / .frag.wgsl
-│   │   ├── post.vert.wgsl / .frag.wgsl
-│   │   ├── fxaa.wgsl / bloom.wgsl
-│   │   ├── shadow_object.vert.wgsl
-│   │   └── common/brdf/lighting.wgsl (inlined)
-│   ├── assets/
-│   │   ├── manager.rs             # AssetManager (glTF, textures, models)
-│   │   ├── gltf.rs                # glTF loader
-│   │   └── texture.rs
-│   ├── physics/
-│   │   ├── world.rs               # PhysicsWorld stub (Jolt disabled)
-│   │   ├── vehicle.rs             # Vehicle physics stub
-│   │   └── character.rs           # Character controller stub
-│   ├── ai/
-│   │   ├── behavior_tree.rs       # Behavior tree implementation
-│   │   ├── pedestrian.rs          # Pedestrian AI
-│   │   ├── driver.rs              # Vehicle driver AI
-│   │   ├── police.rs              # Police AI
-│   │   └── navmesh.rs             # Navigation mesh stub
-│   ├── gameplay/
-│   │   ├── player.rs              # Player controller
-│   │   └── wanted.rs              # 5-star wanted system
-│   ├── world/
-│   │   ├── streaming.rs           # World streaming
-│   │   ├── chunk.rs               # Chunk management
-│   │   ├── lod.rs                 # LOD system
-│   │   ├── vegetation.rs          # Vegetation system
-│   │   └── weather.rs             # Weather system
-│   ├── ecs/
-│   │   ├── components.rs          # Component definitions
-│   │   ├── systems.rs             # System implementations
-│   │   ├── resources.rs           # Resource management
-│   │   └── mod.rs
-│   ├── audio/
-│   │   ├── mixer.rs               # Audio mixer
-│   │   ├── spatial.rs             # Spatial audio (HRTF)
-│   │   └── sources.rs             # Audio sources
-│   ├── ui/
-│   │   └── debug_overlay.rs       # Egui debug overlay
-│   └── utils/
-│       └── noise.rs               # Perlin noise for terrain
-├── shaders/                       # WGSL shader files
-└── docs/                          # Documentation (to be created)
+├── Cargo.lock
+├── README.md
+├── LICENSE                      # MIT
+├── PROJECT_STATUS.md
+├── docs/
+│   ├── ARCHITECTURE.md
+│   └── SHADOWS.md
+├── shaders/                     # WGSL shader files (loaded with include_str!)
+│   ├── pbr.vert.wgsl / pbr.frag.wgsl
+│   ├── terrain.vert.wgsl / terrain.frag.wgsl
+│   ├── shadow_object.vert.wgsl  # cube depth in the sun shadow map
+│   ├── sky.vert.wgsl / sky.frag.wgsl
+│   ├── post.vert.wgsl / post.frag.wgsl
+│   ├── fxaa.wgsl / bloom.wgsl
+│   ├── water.vert.wgsl / water.frag.wgsl   # not connected yet
+│   └── common.wgsl / brdf.wgsl / lighting.wgsl  # shared helper code
+└── src/
+    ├── main.rs                  # freeroam binary entry point
+    ├── minimal_main.rs          # minimal_demo binary (small wgpu window example)
+    ├── lib.rs                   # library crate freeroam
+    ├── engine/
+    │   ├── app.rs               # App event loop, input handling
+    │   ├── config.rs            # Config (window, graphics, audio, gameplay, debug)
+    │   ├── time.rs              # Fixed / variable timestep
+    │   └── mod.rs
+    ├── graphics/
+    │   ├── renderer.rs          # Renderer, frame passes, cubes, material setup
+    │   ├── pipeline.rs          # PipelineManager (PBR, wireframe, sky, post, FXAA, bloom)
+    │   ├── camera.rs            # Camera + CameraController
+    │   ├── light.rs             # Directional / Point / Spot lights
+    │   ├── sky.rs               # Sky helper types
+    │   ├── terrain.rs           # TerrainRenderer, sun shadow map, heightmap sampler
+    │   ├── water.rs             # Water rendering (stub)
+    │   ├── debug.rs             # Debug line / box / sphere types
+    │   └── mod.rs
+    ├── assets/                  # AssetManager, glTF loader, texture helpers
+    ├── physics/                 # Physics world, vehicle and character stubs
+    ├── ai/                      # Behavior trees, pedestrians, drivers, police, navmesh
+    ├── gameplay/                # Player controller, 5-star wanted system
+    ├── world/                   # Streaming, chunks, LOD, vegetation, weather
+    ├── ecs/                     # Components, resources, systems
+    ├── audio/                   # Mixer, spatial audio, sources
+    ├── ui/                      # egui debug overlay
+    ├── utils/                   # Perlin noise
+    └── platform/                # Platform helpers
 ```
 
 ---
 
 ## Key Technical Decisions
 
-### 1. DX12 Backend on Windows
-- **Reason**: Vulkan has Epic Games overlay layer conflicts (`EOSOverlayVkLayer`)
-- **Config**: `GraphicsBackend::Dx12` in `config.rs` default for Windows
+### 1. DX12 backend on Windows
+- Vulkan has Epic Games overlay layer conflicts (`EOSOverlayVkLayer`)
+- `GraphicsBackend::Dx12` is the default on Windows, `Auto` on other systems
 
-### 2. MSAA Disabled (sample_count = 1)
-- **Reason**: Surface texture is not multisampled even with MSAA enabled; requires resolve pass
-- **Fix later**: Add multisampled render target + resolve to surface
+### 2. MSAA off (`msaa_samples = 1`)
+- The surface texture is not multisampled, so a resolve pass is needed first
+- Later: add a multisampled render target and resolve it
 
-### 3. Cascaded Shadow Maps on Single 2D Texture
-- **Layout**: 2x2 grid (4 cascades)
-- **Shader**: `shadow_pcf()` samples with explicit cascade UV offset
-- **Texture**: `texture_depth_2d` (not D2Array)
+### 3. Forward PBR into an HDR target
+- Scene pipelines render into `Rgba16Float` (`SCENE_FORMAT`)
+- The geometry pass draws cubes with the PBR pipeline; the terrain pass draws tiles into the same target
+- Light math and tonemapping are separate: PBR writes linear HDR color, the post pass tonemaps
 
-### 4. Uniform Buffer Alignment
-- **Issue**: `array<f32, N>` has 4-byte stride, not 16-byte aligned
-- **Solution**: Use `array<vec4<f32>, 2>` for 16-byte stride (32 bytes total)
+### 4. One sun shadow map
+- One `Depth32Float` texture, 2048 x 2048, one layer (no cascades)
+- Orthographic box: half extent 200, near 1, far 600, fitted around the camera ahead of the view
+- Terrain and cubes share one light matrix and one depth map
+- Sampler: `LessEqual` comparison, linear filtering
+- 3x3 PCF with 0.75-texel offsets; bias values tuned at low sun angle
+- Objects outside the box are treated as lit
 
-### 5. Bind Group Layouts
+### 5. Post-processing chain
+1. FXAA: HDR scene to the FXAA target
+2. Bloom extract: bright pixels to half-resolution target A
+3. Bloom blur: A to B (horizontal), B to A (vertical), twice
+4. Final pass: combine scene and bloom, tonemap (ACES), color grade, vignette and grain to the swapchain
+
+### 6. Uniform buffer alignment
+- WGSL `array<f32, N>` has 4-byte stride unless it is a `vec4` array
+- Use `array<vec4<f32>, 2>` for 16-byte stride where needed
+
+### 7. Bind group layouts
 ```
 Group 0 (Camera):     binding 0 = CameraUniform, binding 4 = InverseViewProj
 Group 1 (Light):      binding 0 = LightUniform
 Group 2 (Global):     binding 0 = GlobalUniform
-Group 3 (Material):   bindings 0-4 = textures, 5 = sampler
+Group 3 (Material):   bindings 0-4 = textures, 5 = sampler, 6 = model matrix
 Group 4 (Shadow):     binding 0 = ShadowUniform, 1 = ShadowMap, 2 = ShadowSampler
 ```
+The terrain pipeline uses its own layouts (camera + terrain uniform, terrain material, shadow map).
 
 ---
 
 ## How to Run
 
 ### Prerequisites
-- Rust 1.80+ (MSVC toolchain on Windows)
-- Windows 10/11 with DX12 support
-- AMD/NVIDIA/Intel GPU with DX12 support
+- Recent stable Rust toolchain (edition 2021, MSVC toolchain on Windows)
+- A GPU and driver with wgpu support (DX12 on Windows)
 
 ### Commands
 ```bash
-cd D:\Claude Stuff
-
-# Build
+# Build the game binary
 cargo build --bin freeroam
 
-# Run
+# Run the test scene
 cargo run --bin freeroam
 
 # Release build
@@ -181,66 +190,66 @@ cargo run --release --bin freeroam
 ### Controls
 | Key | Action |
 |-----|--------|
-| WASD | Move camera |
-| Mouse | Look around |
-| Shift | Sprint |
-| Space / Ctrl | Up / Down |
+| WASD or arrow keys | Move camera |
+| Mouse | Look around (cursor captured at start) |
+| Space / C or Ctrl | Camera up / down |
+| Shift | Move faster |
+| Esc | Release or capture the mouse cursor |
 | F1 | Toggle FPS display |
 | F2 | Toggle wireframe |
-| F3 | Toggle collision debug |
-| F4 | Toggle navmesh debug |
 | F5 | Reload shaders |
 | F11 | Toggle fullscreen |
-| ESC | Exit |
 
 ---
 
 ## Known Issues / Limitations
 
-### Critical
-1. **MSAA not working** - Need resolve pass implementation
-2. **No physics integration** - Jolt stubbed, need Rapier3D
-3. **Terrain not fully rendering** - Tile rendering TODO in `render_terrain()`
-4. **Shadow map is one sun cascade** - fits a 400 m box around the camera ahead of the view; terrain and objects outside it are lit
+### Rendering
+1. **MSAA off** - need a multisampled render target and resolve pass
+2. **Single sun shadow map** - one 400 m box fitted around the camera; terrain and objects outside it are lit
+3. **Soft ground shadows** - the sun is low (about 28.5 degrees), so ground shadows are stretched and the PCF blur is wide in world space (about 0.2 m per shadow texel)
+4. **Hard shadow box edge** - the box boundary has no fade
+5. **Transparent pass is empty** - water is not drawn
+6. **One cube material** - the six test cubes share one flat material setup, not a general material system
+7. **Unused config fields** - `cascade_count` (and some debug flags) are not used by the renderer
 
-### Medium Priority
-5. **Asset loading** - glTF loader incomplete
-6. **Water rendering** - Stub only
-7. **Sky rendering** - Pipeline created but not integrated
-8. **Post-processing** - Pipelines created but not fully connected
+### Gameplay and content
+8. **Physics not integrated** - stubs only
+9. **Asset loading incomplete** - glTF loader is partial
+10. **World streaming, vegetation, weather** - data structures and helpers only
+11. **AI and wanted system** - frameworks only
+12. **Audio** - mixer and spatial types only
 
-### Minor
-9. **Many unused warnings** - 300+ warnings, mostly unused imports/variables
-10. **Private interface warnings** - Uniform structs are `pub(self)` but exposed publicly
+### Code quality
+13. **Many compiler warnings** - about 330 warnings, mostly unused imports and variables
 
 ---
 
 ## Next Steps (Priority Order)
 
-### Phase 1: Core Rendering Polish
-1. **Implement terrain tile rendering** in `render_terrain()` - upload vertex/index buffers, draw tiles
-2. **Add MSAA resolve pass** - create multisampled render target, resolve to surface
-3. **Implement actual shadow cascade rendering** in `render_shadow_pass()`
-4. **Connect sky pipeline** - render sky in `render_sky_pass()`
-5. **Complete post-processing chain** - connect bloom, FXAA, tonemapping passes
+### Phase 1: Core rendering
+1. **MSAA resolve pass** - multisampled scene target resolved before FXAA
+2. **Better shadows** - cascades or a larger box, and a fade at the box edge
+3. **Water pass** - connect `shaders/water.*.wgsl`
+4. **Reduce compiler warnings** - clean unused imports and remove dead fields such as `cascade_count`
 
-### Phase 2: Physics & Gameplay
-6. **Integrate Rapier3D** - replace Jolt stubs
-7. **Vehicle physics** - implement arcade-style driving
-8. **Character controller** - walking, running, jumping
-9. **Player integration** - camera + character + vehicle
+### Phase 2: Physics and gameplay
+5. **Integrate Rapier3D** - replace the physics stubs
+6. **Vehicle physics** - arcade-style driving
+7. **Character controller** - walking, running, jumping
+8. **Player integration** - camera + character + vehicle
 
-### Phase 3: World & AI
-10. **World streaming** - implement chunk loading/unloading
-11. **Navigation mesh** - Recast/Detour or custom
-12. **AI behavior trees** - flesh out pedestrian/driver/police logic
-13. **Wanted system** - police spawning, pursuit, escalation
+### Phase 3: World and AI
+9. **World streaming** - chunk loading and unloading
+10. **Navigation mesh** - Recast/Detour or custom
+11. **AI behavior trees** - pedestrian, driver and police logic
+12. **Wanted system** - police spawning, pursuit, escalation
 
-### Phase 4: Content & Polish
-14. **Asset pipeline** - complete glTF loading, material system
-15. **Vegetation system** - procedural placement, instancing
-16. **Weather/time of day** - dynamic sky, precipitation
-17. **Audio** - spatial audio, vehicle sounds, ambience
+### Phase 4: Content and polish
+13. **Asset pipeline** - full glTF loading and a material system
+14. **Vegetation system** - procedural placement, instancing
+15. **Weather and time of day** - dynamic sky, precipitation
+16. **Audio** - spatial audio, vehicle sounds, ambience
 
 ---
 
@@ -249,15 +258,15 @@ cargo run --release --bin freeroam
 ### GraphicsConfig (config.rs)
 ```rust
 GraphicsConfig {
-    backend: GraphicsBackend::Dx12,    // Auto/Vulkan/Dx12/Metal/Gl/WebGpu
-    msaa_samples: 1,                    // 1, 2, 4, 8 (resolve pass needed for >1)
-    max_frames_in_flight: 2,            // Double/triple buffering
-    shader_hot_reload: true,            // F5 to reload
-    enable_debug_markers: true,         // GPU debug markers
-    texture_anisotropy: 16,             // Max anisotropy
-    shadow_map_size: 2048,              // Shadow map resolution
-    cascade_count: 4,                   // Number of shadow cascades
-    vsync: true,                        // VSync enabled
+    backend: GraphicsBackend::Dx12,    // DX12 on Windows, Auto elsewhere
+    msaa_samples: 1,
+    max_frames_in_flight: 2,
+    shader_hot_reload: true,
+    enable_debug_markers: true,
+    texture_anisotropy: 16,
+    shadow_map_size: 2048,
+    cascade_count: 4,                  // unused, kept from the old cascade plan
+    vsync: true,
 }
 ```
 
@@ -265,10 +274,10 @@ GraphicsConfig {
 ```rust
 TerrainConfig {
     tile_size: 256.0,                   // World size per tile
-    tile_resolution: 65,                // Vertices per edge (65x65)
+    tile_resolution: 65,                // Vertices per edge (65 x 65)
     max_lod: 4,                         // LOD levels
-    lod_distances: [128.0, 256.0, 512.0, 1024.0, 2048.0],  // LOD transition distances
-    height_scale: 100.0,                // Height multiplier
+    lod_distances: [128.0, 256.0, 512.0, 1024.0, 2048.0],
+    height_scale: 250.0,                // Height multiplier  (~75 m hills)
     uv_scale: 1.0 / 256.0,              // Texture tiling
     chunk_distance: 8,                  // Render distance in chunks
 }
@@ -276,49 +285,18 @@ TerrainConfig {
 
 ---
 
-## File Modifications Since Last Commit
-
-### New/Modified Files
-- `src/engine/app.rs` - Fixed camera input, removed unused camera init
-- `src/engine/config.rs` - Changed default backend to DX12, MSAA to 1
-- `src/graphics/renderer.rs` - **Major**: Added test cubes, colored cubes, terrain integration, dummy bind groups, inverse view-proj buffer
-- `src/graphics/pipeline.rs` - Fixed shadow texture dimension (D2Array → D2)
-- `src/graphics/terrain.rs` - **Major**: Made fields public, added material_bind_group, sample_count param, bind group update method
-- `src/graphics/camera.rs` - No changes (was working)
-- `shaders/terrain.vert.wgsl` - Fixed TerrainUniform alignment (array<vec4<f32>, 2>)
-- `shaders/terrain.frag.wgsl` - Added TerrainUniform, removed light references, fixed sampler name
-
----
-
 ## Testing Checklist
 
-Before committing/pushing:
-- [ ] `cargo build --bin freeroam` - compiles without errors
-- [ ] `cargo run --bin freeroam` - runs for 10+ seconds without crash
-- [ ] Camera moves with WASD + mouse
+Before committing or pushing:
+- [ ] `cargo build --bin freeroam` compiles without errors
+- [ ] `cargo run --bin freeroam` runs without crash
+- [ ] Camera moves with WASD and mouse
 - [ ] Wireframe toggle (F2) works
 - [ ] Shader reload (F5) works
-- [ ] Test cubes visible at expected positions
-- [ ] Terrain generates without GPU errors
+- [ ] All six test cubes are visible in the default view
+- [ ] Cubes cast shadows on the terrain
+- [ ] The white cube receives the yellow cube's shadow
 - [ ] No validation errors in wgpu output
-
----
-
-## Migration Notes for Another Computer
-
-### Environment Setup
-1. Install Rust: `winget install Rustlang.Rust.MSVC` (Windows) or `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` (Linux/macOS)
-2. Clone/copy project to same path or update paths in documentation
-3. Ensure GPU drivers updated (DX12 on Windows, Vulkan on Linux)
-
-### Path Considerations
-- Project uses absolute paths in some debug output
-- Working directory must be `D:\Claude Stuff` (or update Cargo.toml `default-run`)
-
-### GPU Backend
-- **Windows**: DX12 (default in config)
-- **Linux**: Vulkan (change `GraphicsBackend::Auto` or `Vulkan`)
-- **macOS**: Metal (change `GraphicsBackend::Metal`)
 
 ---
 
@@ -328,13 +306,13 @@ Before committing/pushing:
 # Verbose wgpu logging
 RUST_LOG=wgpu=trace cargo run --bin freeroam 2>&1 | head -100
 
-# Check adapter info
-cargo run --bin freeroam 2>&1 | grep -i "adapter\|backend"
+# Warn level only
+RUST_LOG=warn cargo run --bin freeroam
 
 # Shader compilation errors
 cargo build --bin freeroam 2>&1 | grep -A 5 "Shader validation"
 
-# Run with validation layers (if available)
+# Validation layers (if available)
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation cargo run --bin freeroam
 ```
 
@@ -342,8 +320,6 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation cargo run --bin freeroam
 
 ## Summary
 
-**The engine boots, renders a test scene (cubes + terrain), and handles input correctly.** 
+The engine boots into the test scene and renders it with forward PBR into an HDR target, procedural terrain, one sun shadow map and the full post-processing chain. Cubes cast and receive shadows.
 
-The foundation is solid for building the open world systems. The immediate next step is implementing actual terrain tile rendering and the MSAA resolve pass, then moving to physics integration with Rapier3D.
-
-All shader compilation issues have been resolved. The codebase compiles cleanly (335 warnings, 0 errors).
+The next rendering step is the MSAA resolve pass, then physics integration with Rapier3D. The codebase compiles with 0 errors and about 330 warnings, mostly unused imports and variables.
