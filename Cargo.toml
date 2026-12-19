@@ -42,6 +42,7 @@ naga_oil = { version = "0.16" }
 
 # --- Math ---
 glam = { version = "0.29", features = ["serde", "bytemuck", "mint", "scalar-math"] }
+rapier3d = "0.36"
 bytemuck = { version = "1.16", features = ["derive"] }
 
 # --- ECS (Entity Component System) ---

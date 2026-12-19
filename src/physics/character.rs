@@ -1,6 +1,7 @@
-//! Character controller physics (stubbed - Jolt Physics disabled)
+//! Character controller physics on top of the Rapier3D kinematic character controller.
 
-use crate::physics::world::{PhysicsWorld, PhysicsLayer, BodyID, Shape};
+use crate::physics::world::{PhysicsWorld, PhysicsLayer, BodyID, Shape, ShapeRef, default_character_controller};
+use rapier3d::control::KinematicCharacterController;
 use glam::{Vec3, Quat, Mat4, Vec4Swizzles};
 use anyhow::Result;
 use tracing::info;
@@ -78,48 +79,56 @@ pub struct CharacterInput {
     pub camera_yaw: f32,
 }
 
-/// Character controller (stubbed)
-#[allow(dead_code)]
+/// Character controller
 pub struct CharacterController {
     config: CharacterConfig,
     body_id: BodyID,
+    shape: ShapeRef,
+    controller: KinematicCharacterController,
+    horizontal_velocity: Vec3,
     state: CharacterState,
     previous_state: CharacterState,
     on_ground: bool,
     was_on_ground: bool,
     ground_normal: Vec3,
+    #[allow(dead_code)]
     ground_velocity: Vec3,
     vertical_velocity: f32,
     jump_cooldown: f32,
+    #[allow(dead_code)]
     crouch_transition: f32,
     target_height: f32,
     current_height: f32,
 }
 
 impl CharacterController {
-    /// Create a new character controller (stubbed)
+    /// Create a new character controller. `position` is the feet position.
     pub fn new(
         physics_world: &mut PhysicsWorld,
         config: CharacterConfig,
         position: Vec3,
         _rotation: Quat,
     ) -> Result<Self> {
-        info!("Creating character controller at {:?} (stubbed)", position);
+        info!("Creating character controller at {:?}", position);
 
         let height = config.height;
         let _crouch_height = config.crouch_height;
-        let capsule_shape = Shape::capsule(config.capsule_half_height, config.radius);
-        let body_id = physics_world.create_dynamic_body(
-            capsule_shape,
-            position,
+        let shape = Shape::capsule(config.capsule_half_height, config.radius);
+        let controller = default_character_controller(config.max_slope_angle, config.step_height);
+        let center = position + Vec3::Y * Self::center_offset(&config);
+        let body_id = physics_world.create_kinematic_body(
+            shape.clone(),
+            center,
             Quat::IDENTITY,
             PhysicsLayer::Character,
-            config.mass,
         );
 
         Ok(Self {
             config,
             body_id,
+            shape,
+            controller,
+            horizontal_velocity: Vec3::ZERO,
             state: CharacterState::Idle,
             previous_state: CharacterState::Idle,
             on_ground: true,
@@ -134,9 +143,16 @@ impl CharacterController {
         })
     }
 
-    /// Update character controller (stubbed)
+    /// Height of the capsule center above the feet
+    fn center_offset(config: &CharacterConfig) -> f32 {
+        config.capsule_half_height + config.radius
+    }
+
+    /// Update character controller with collide-and-slide movement and gravity.
     pub fn update(&mut self, physics_world: &mut PhysicsWorld, dt: f32, input: CharacterInput) {
-        let _ = physics_world;
+        if dt <= 0.0 {
+            return;
+        }
         self.was_on_ground = self.on_ground;
 
         if self.jump_cooldown > 0.0 {
@@ -148,38 +164,57 @@ impl CharacterController {
         self.current_height += height_diff * 10.0 * dt;
         self.current_height = self.current_height.clamp(self.config.crouch_height, self.config.height);
 
-        // Simple ground check via raycast
-        self.check_ground(physics_world);
-
-        // Calculate movement
-        let mut move_vec = self.calculate_movement(input, dt);
-
-        // Apply gravity
-        if !self.on_ground {
-            move_vec.y += self.config.gravity * dt;
-        } else {
-            move_vec.y = 0.0;
+        // Horizontal velocity: accelerate toward the wanted velocity, apply friction when idle
+        let target = self.target_velocity(input);
+        let accel = if self.on_ground { self.config.acceleration } else { self.config.air_acceleration };
+        let max_change = accel * dt;
+        let diff = target - self.horizontal_velocity;
+        self.horizontal_velocity += diff.clamp_length_max(max_change);
+        if target.length_squared() < 0.01 && self.on_ground {
+            let friction = self.config.friction * dt;
+            let speed = self.horizontal_velocity.length();
+            if speed > 0.0 {
+                self.horizontal_velocity *= ((speed - friction * speed.max(1.0)) / speed).max(0.0);
+            }
         }
 
-        // Handle jumping
-        if input.jump && self.on_ground && self.jump_cooldown <= 0.0 {
-            let jump_velocity = (2.0 * -self.config.gravity * self.config.jump_height).sqrt();
-            move_vec.y = jump_velocity;
+        // Vertical velocity: gravity, or jump from the ground. No jumping while crouched.
+        if input.jump && !input.crouch && self.on_ground && self.jump_cooldown <= 0.0 {
+            self.vertical_velocity = (2.0 * -self.config.gravity * self.config.jump_height).sqrt();
             self.on_ground = false;
             self.jump_cooldown = 0.1;
+        } else if self.on_ground && self.vertical_velocity <= 0.0 {
+            // Small downward push keeps the capsule snapped to slopes
+            self.vertical_velocity = -0.5;
+        } else {
+            self.vertical_velocity += self.config.gravity * dt;
+            self.vertical_velocity = self.vertical_velocity.max(-60.0);
+        }
+
+        // Move the capsule with collide-and-slide
+        let desired = (self.horizontal_velocity + Vec3::Y * self.vertical_velocity) * dt;
+        let movement = physics_world.move_character(self.body_id, &self.controller, &self.shape, desired, dt);
+
+        // Real velocity from the actual movement (stops at walls and floors)
+        self.on_ground = movement.grounded;
+        let actual_horizontal = Vec3::new(movement.translation.x, 0.0, movement.translation.z) / dt;
+        self.horizontal_velocity = actual_horizontal;
+        if movement.grounded && self.vertical_velocity < 0.0 {
+            self.vertical_velocity = 0.0;
+            self.ground_normal = Vec3::Y;
+        } else if self.vertical_velocity > 0.0 && movement.translation.y < desired.y * 0.5 {
+            // Hit a ceiling
+            self.vertical_velocity = 0.0;
+        } else {
+            self.vertical_velocity = movement.translation.y / dt;
         }
 
         // Update state
         self.update_state(input);
-
-        // Apply velocity
-        physics_world.set_linear_velocity(self.body_id, move_vec);
     }
 
-    fn calculate_movement(&self, input: CharacterInput, dt: f32) -> Vec3 {
-        let linear_vel = Vec3::ZERO; // Simplified
-        let current_horizontal = Vec3::new(linear_vel.x, 0.0, linear_vel.z);
-
+    /// Wanted horizontal velocity from input and camera yaw
+    fn target_velocity(&self, input: CharacterInput) -> Vec3 {
         let mut target_speed = self.config.max_speed;
         if input.crouch {
             target_speed *= self.config.crouch_speed_multiplier;
@@ -189,48 +224,8 @@ impl CharacterController {
 
         let forward = Quat::from_rotation_y(input.camera_yaw) * Vec3::NEG_Z;
         let right = Quat::from_rotation_y(input.camera_yaw) * Vec3::X;
-
         let input_dir = (right * input.move_direction.x + forward * input.move_direction.z).normalize_or_zero();
-        let target_velocity = input_dir * target_speed;
-
-        let accel = if self.on_ground { self.config.acceleration } else { self.config.air_acceleration };
-        let max_accel = accel * dt;
-
-        let vel_diff = target_velocity - current_horizontal;
-        let vel_change = vel_diff.clamp_length_max(max_accel);
-
-        let mut move_vec = current_horizontal + vel_change;
-
-        // Apply friction when no input
-        if input_dir.length_squared() < 0.01 {
-            let friction = if self.on_ground { self.config.friction } else { self.config.air_friction };
-            let friction_force = current_horizontal * friction * dt;
-            if friction_force.length() > current_horizontal.length() {
-                move_vec = Vec3::ZERO;
-            } else {
-                move_vec -= friction_force;
-            }
-        }
-
-        move_vec
-    }
-
-    fn check_ground(&mut self, physics_world: &PhysicsWorld) {
-        if let Some((position, _)) = physics_world.get_body_transform(self.body_id) {
-            let ray_origin = position + Vec3::Y * 0.1;
-            let ray_length = self.config.height * 0.5 + 0.2;
-
-            if let Some(result) = physics_world.raycast(ray_origin, Vec3::NEG_Y, ray_length, None) {
-                self.on_ground = true;
-                self.ground_normal = result.normal;
-                if let Some(vel) = physics_world.get_linear_velocity(result.body_id) {
-                    self.ground_velocity = vel;
-                }
-            } else {
-                self.on_ground = false;
-                self.ground_normal = Vec3::Y;
-            }
-        }
+        input_dir * target_speed
     }
 
     fn update_state(&mut self, input: CharacterInput) {
@@ -261,9 +256,12 @@ impl CharacterController {
         }
     }
 
-    /// Get character position
+    /// Get character position (feet)
     pub fn position(&self, physics_world: &PhysicsWorld) -> Vec3 {
-        physics_world.get_body_transform(self.body_id).map(|(p, _)| p).unwrap_or(Vec3::ZERO)
+        physics_world
+            .get_body_transform(self.body_id)
+            .map(|(p, _)| p - Vec3::Y * Self::center_offset(&self.config))
+            .unwrap_or(Vec3::ZERO)
     }
 
     /// Get character rotation
@@ -271,9 +269,12 @@ impl CharacterController {
         physics_world.get_body_transform(self.body_id).map(|(_, r)| r).unwrap_or(Quat::IDENTITY)
     }
 
-    /// Set character position (teleport)
+    /// Set character position (teleport). `position` is the feet position.
     pub fn set_position(&mut self, physics_world: &mut PhysicsWorld, position: Vec3) {
-        physics_world.set_body_transform(self.body_id, position, Quat::IDENTITY);
+        let center = position + Vec3::Y * Self::center_offset(&self.config);
+        physics_world.set_body_transform(self.body_id, center, Quat::IDENTITY);
+        self.horizontal_velocity = Vec3::ZERO;
+        self.vertical_velocity = 0.0;
     }
 
     /// Get current state

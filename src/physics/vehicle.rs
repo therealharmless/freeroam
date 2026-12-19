@@ -1,4 +1,5 @@
-//! Vehicle physics system (stubbed - Jolt Physics disabled)
+//! Arcade vehicle physics on top of Rapier3D: one dynamic chassis box driven by
+//! four raycast suspension wheels with spring/damper forces and tire friction.
 
 use crate::physics::world::{PhysicsWorld, PhysicsLayer, BodyID, Shape};
 use glam::{Vec3, Quat};
@@ -186,31 +187,33 @@ pub struct VehicleState {
     pub num_wheels_grounded: u32,
 }
 
-/// Vehicle physics controller (stubbed)
-#[allow(dead_code)]
+/// Vehicle physics controller
 pub struct VehiclePhysics {
     config: VehicleConfig,
     vehicle_id: BodyID,
     engine_rpm: f32,
     current_gear: i32,
-    clutch_engaged: bool,
     throttle_input: f32,
+    steer_angle: f32,
     wheel_rotations: [f32; 4],
     wheel_steer_angles: [f32; 4],
     wheel_suspension_lengths: [f32; 4],
+    wheel_contact_normals: [Vec3; 4],
+    wheel_contact_points: [Vec3; 4],
+    wheels_grounded: [bool; 4],
     auto_gearbox: bool,
     shift_timer: f32,
 }
 
 impl VehiclePhysics {
-    /// Create a new vehicle (stubbed)
+    /// Create a new vehicle. `position` is the chassis center.
     pub fn new(
         physics_world: &mut PhysicsWorld,
         config: VehicleConfig,
         position: Vec3,
         rotation: Quat,
     ) -> Result<Self> {
-        info!("Creating vehicle at {:?} (stubbed)", position);
+        info!("Creating vehicle at {:?}", position);
 
         let engine_idle_rpm = config.engine_idle_rpm;
         let chassis_shape = Shape::r#box(config.chassis_half_extents);
@@ -227,78 +230,184 @@ impl VehiclePhysics {
             vehicle_id,
             engine_rpm: engine_idle_rpm,
             current_gear: 1,
-            clutch_engaged: true,
             throttle_input: 0.0,
+            steer_angle: 0.0,
             wheel_rotations: [0.0; 4],
             wheel_steer_angles: [0.0; 4],
             wheel_suspension_lengths: [0.0; 4],
+            wheel_contact_normals: [Vec3::Y; 4],
+            wheel_contact_points: [Vec3::ZERO; 4],
+            wheels_grounded: [false; 4],
             auto_gearbox: true,
             shift_timer: 0.0,
         })
     }
 
-    /// Update vehicle physics (stubbed)
-    pub fn update(&mut self, _physics_world: &mut PhysicsWorld, dt: f32, input: VehicleInput) {
-        let _ = dt;
+    /// Update vehicle physics: raycast wheels, suspension spring/damper forces,
+    /// tire friction impulses, drive and brake forces, and the engine/gearbox model.
+    pub fn update(&mut self, physics_world: &mut PhysicsWorld, dt: f32, input: VehicleInput) {
         self.throttle_input = input.throttle;
-
-        // Simple engine simulation
-        if input.throttle > 0.0 {
-            self.engine_rpm = (self.engine_rpm + input.throttle * 1000.0 * dt)
-                .min(self.config.engine_max_rpm);
-        } else {
-            self.engine_rpm = (self.engine_rpm - 500.0 * dt).max(self.config.engine_idle_rpm);
+        if dt <= 0.0 {
+            return;
         }
 
-        // Auto shift
-        if self.auto_gearbox && self.shift_timer <= 0.0 {
-            if self.engine_rpm > self.config.shift_up_rpm && self.current_gear < self.config.gear_ratios.len() as i32 - 1 {
-                self.current_gear += 1;
-                self.shift_timer = 0.5;
-            } else if self.engine_rpm < self.config.shift_down_rpm && self.current_gear > 1 {
-                self.current_gear -= 1;
-                self.shift_timer = 0.5;
+        let Some((pos, rot)) = physics_world.get_body_transform(self.vehicle_id) else { return };
+        let lin = physics_world.get_linear_velocity(self.vehicle_id).unwrap_or(Vec3::ZERO);
+        let up = Vec3::Y;
+        let forward = (rot * Vec3::Z).normalize_or_zero();
+        let right = (rot * Vec3::X).normalize_or_zero();
+        let speed_long = lin.dot(forward);
+
+        // Steering smoothing (front wheels)
+        let target_steer = input.steer * self.config.max_steer_angle;
+        let max_change = self.config.steer_speed * dt;
+        self.steer_angle += (target_steer - self.steer_angle).clamp(-max_change, max_change);
+        self.wheel_steer_angles = [self.steer_angle, self.steer_angle, 0.0, 0.0];
+
+        physics_world.reset_forces(self.vehicle_id);
+
+        let gear_index = (self.current_gear - 1).clamp(0, self.config.gear_ratios.len() as i32 - 1) as usize;
+        let gear_ratio = self.config.gear_ratios[gear_index];
+        let drive_force_total = input.throttle * self.config.engine_max_torque * gear_ratio * self.config.final_drive_ratio
+            / self.config.wheel_radius
+            * 0.5;
+        let drive_force_total = if speed_long.abs() < 55.0 { drive_force_total } else { 0.0 };
+
+        let ray_start_offset = 0.05;
+        let max_ray = self.config.suspension_max_length + self.config.wheel_radius;
+        let mut grounded_count = 0u32;
+        let mut rear_grounded = 0u32;
+
+        for i in 0..4 {
+            self.wheels_grounded[i] = false;
+            let anchor = pos + rot * self.config.wheel_positions[i];
+            let ray_start = anchor + up * ray_start_offset;
+            let Some(hit) = physics_world.raycast_excluding(ray_start, Vec3::NEG_Y, max_ray, self.vehicle_id) else {
+                continue;
+            };
+
+            let contact = hit.position;
+            let ray_len = (contact - ray_start).length();
+            let spring_len = (ray_len - self.config.wheel_radius).clamp(0.0, self.config.suspension_max_length);
+            grounded_count += 1;
+            self.wheels_grounded[i] = true;
+            self.wheel_suspension_lengths[i] = spring_len;
+            self.wheel_contact_normals[i] = hit.normal;
+            self.wheel_contact_points[i] = contact;
+
+            // Suspension: spring + damper force along the contact normal
+            let rest = self.config.suspension_max_length;
+            let compression = rest - spring_len;
+            let point_vel = physics_world.velocity_at_point(self.vehicle_id, contact);
+            let vel_along_up = point_vel.dot(up);
+            let spring_force = (compression * self.config.suspension_spring_rate - vel_along_up * self.config.suspension_damper_rate).max(0.0);
+            physics_world.apply_force(self.vehicle_id, up * spring_force, contact);
+
+            // Wheel basis (front wheels steer)
+            let steer_rot = Quat::from_rotation_y(self.wheel_steer_angles[i]);
+            let _wheel_forward = (steer_rot * forward).normalize_or_zero();
+            let wheel_right = (steer_rot * right).normalize_or_zero();
+
+            // Lateral tire friction: cancel sideways velocity at the contact point
+            let lateral_speed = point_vel.dot(wheel_right);
+            let is_rear = i >= 2;
+            let grip = if input.handbrake > 0.5 && is_rear { 0.15 } else { 1.0 };
+            let lateral_impulse = -wheel_right * lateral_speed * (self.config.chassis_mass * 0.25) * grip;
+            physics_world.apply_impulse(self.vehicle_id, lateral_impulse, contact);
+
+            // Rear-wheel drive force along the wheel forward direction
+            if is_rear {
+                rear_grounded += 1;
             }
         }
-        self.shift_timer -= dt;
 
-        // Wheel rotation from speed
-        let wheel_circumference = self.config.wheel_radius * 2.0 * std::f32::consts::PI;
-        let gear_ratio = self.config.gear_ratios[self.current_gear as usize] * self.config.final_drive_ratio;
-        let wheel_rpm = self.engine_rpm / gear_ratio.max(0.01);
-        let rotation_per_sec = wheel_rpm / 60.0;
-        for i in 0..4 {
-            self.wheel_rotations[i] += rotation_per_sec * wheel_circumference * dt;
+        // Share the drive force across the grounded rear wheels (springs need each wheel grounded)
+        if rear_grounded > 0 && drive_force_total.abs() > 0.0 {
+            let per_wheel = drive_force_total / rear_grounded as f32;
+            for i in 2..4 {
+                if self.wheels_grounded[i] {
+                    physics_world.apply_force(self.vehicle_id, forward * per_wheel, self.wheel_contact_points[i]);
+                }
+            }
         }
 
-        // Steering
-        let target_steer = input.steer * self.config.max_steer_angle;
-        for i in 0..2 { // Front wheels only
-            let diff = target_steer - self.wheel_steer_angles[i];
-            let max_change = self.config.steer_speed * dt;
-            self.wheel_steer_angles[i] += diff.clamp(-max_change, max_change);
+        // Brakes and rolling drag: change the forward speed by a bounded amount
+        if grounded_count > 0 {
+            let mut delta_v = 0.0;
+            if input.throttle.abs() < 0.05 && input.brake.abs() < 0.05 {
+                delta_v -= speed_long * 0.15 * dt;
+            }
+            let brake_strength = input.brake * 16.0 + input.handbrake * 22.0;
+            if brake_strength > 0.0 {
+                let dv = brake_strength * dt;
+                delta_v -= speed_long.signum() * dv.min(speed_long.abs());
+            }
+            if delta_v != 0.0 {
+                let per_wheel_mass = self.config.chassis_mass / grounded_count as f32;
+                for i in 0..4 {
+                    if self.wheels_grounded[i] {
+                        physics_world.apply_impulse(self.vehicle_id, forward * delta_v * per_wheel_mass, self.wheel_contact_points[i]);
+                    }
+                }
+            }
+        }
+
+        // Wheel roll from speed
+        let roll_rate = speed_long / self.config.wheel_radius;
+        for i in 0..4 {
+            self.wheel_rotations[i] += roll_rate * dt;
+        }
+
+        // Engine RPM from wheel speed (with converter slip under throttle)
+        let wheel_rps = speed_long.abs() / (2.0 * std::f32::consts::PI * self.config.wheel_radius);
+        let engine_rps = wheel_rps * gear_ratio * self.config.final_drive_ratio;
+        let mut target_rpm = (engine_rps * 60.0).clamp(self.config.engine_idle_rpm, self.config.engine_max_rpm);
+        if input.throttle > 0.05 {
+            let slip_rpm = self.config.engine_idle_rpm + (self.config.engine_max_rpm - self.config.engine_idle_rpm) * 0.35;
+            target_rpm = target_rpm.max(slip_rpm);
+        }
+        self.engine_rpm += (target_rpm - self.engine_rpm) * (4.0 * dt).min(1.0);
+
+        // Auto shift
+        if self.auto_gearbox {
+            self.shift_timer -= dt;
+            if self.shift_timer <= 0.0 {
+                let max_gear = self.config.gear_ratios.len() as i32;
+                if self.engine_rpm > self.config.shift_up_rpm && self.current_gear < max_gear {
+                    self.current_gear += 1;
+                    self.shift_timer = 0.5;
+                } else if self.engine_rpm < self.config.shift_down_rpm && self.current_gear > 1 {
+                    self.current_gear -= 1;
+                    self.shift_timer = 0.5;
+                }
+            }
         }
     }
 
-    /// Get vehicle state for rendering
-    pub fn get_state(&self, _physics_world: &PhysicsWorld) -> VehicleState {
+    /// Get vehicle state for rendering and gameplay
+    pub fn get_state(&self, physics_world: &PhysicsWorld) -> VehicleState {
+        let (position, rotation) = physics_world.get_body_transform(self.vehicle_id).unwrap_or((Vec3::ZERO, Quat::IDENTITY));
+        let linear_velocity = physics_world.get_linear_velocity(self.vehicle_id).unwrap_or(Vec3::ZERO);
+        let angular_velocity = physics_world.get_angular_velocity(self.vehicle_id).unwrap_or(Vec3::ZERO);
+        let forward = rotation * Vec3::Z;
+        let num_wheels_grounded = self.wheels_grounded.iter().filter(|g| **g).count() as u32;
         VehicleState {
-            position: Vec3::ZERO,
-            rotation: Quat::IDENTITY,
-            linear_velocity: Vec3::ZERO,
-            angular_velocity: Vec3::ZERO,
+            position,
+            rotation,
+            linear_velocity,
+            angular_velocity,
             wheel_rotations: self.wheel_rotations,
             wheel_steer_angles: self.wheel_steer_angles,
             wheel_suspension_lengths: self.wheel_suspension_lengths,
-            wheel_contact_normals: [Vec3::Y; 4],
-            wheel_contact_points: [Vec3::ZERO; 4],
+            wheel_contact_normals: self.wheel_contact_normals,
+            wheel_contact_points: self.wheel_contact_points,
             wheel_slip_ratios: [0.0; 4],
             wheel_slip_angles: [0.0; 4],
             engine_rpm: self.engine_rpm,
             current_gear: self.current_gear,
-            speed_kmh: 0.0,
-            is_grounded: true,
-            num_wheels_grounded: 4,
+            speed_kmh: linear_velocity.dot(forward) * 3.6,
+            is_grounded: num_wheels_grounded > 0,
+            num_wheels_grounded,
         }
     }
 

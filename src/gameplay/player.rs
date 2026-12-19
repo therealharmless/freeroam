@@ -77,7 +77,8 @@ impl Player {
             16.0 / 9.0,
         );
 
-        let camera_controller = CameraController::default();
+        let mut camera_controller = CameraController::default();
+        camera_controller.rotation_speed = 0.0022;
 
         Ok(Self {
             character,
@@ -237,22 +238,19 @@ impl Player {
             right_mouse_down: input.right_mouse_down,
         };
 
+        // Mouse look (yaw / pitch) from the camera controller
+        let _ = physics_world;
         self.camera_controller.update(&mut self.camera, dt, &camera_input);
 
-        // Update camera position based on state
-        if self.is_in_vehicle {
-            if let Some(vehicle) = &self.current_vehicle {
-                let state = vehicle.get_state(physics_world);
-                // Third-person vehicle camera
-                let offset = state.rotation * Vec3::new(0.0, 3.0, -6.0);
-                self.camera.position = state.position + offset;
-                self.camera.look_at(state.position + state.rotation * Vec3::new(0.0, 1.0, 5.0));
-            }
+        // Third-person follow camera: sit behind the pivot on the view ray
+        let (pivot, distance) = if self.is_in_vehicle {
+            (self.position + Vec3::Y * 1.5, 7.0)
         } else {
-            // Third-person character camera
-            let offset = self.rotation * Vec3::new(0.0, 1.7, 0.0);
-            self.camera.position = self.position + offset;
-        }
+            (self.position + Vec3::Y * 1.5, 5.0)
+        };
+        let forward = Quat::from_euler(glam::EulerRot::YXZ, self.camera.rotation.x, self.camera.rotation.y, 0.0) * Vec3::NEG_Z;
+        self.camera.position = pivot - forward * distance;
+        self.camera.look_at(pivot);
     }
 
     /// Take damage
@@ -360,6 +358,11 @@ impl Player {
     /// Get character state
     pub fn character_state(&self) -> CharacterState {
         self.character.state()
+    }
+
+    /// True when the character stands on the ground
+    pub fn is_on_ground(&self) -> bool {
+        self.character.is_on_ground()
     }
 
     /// Get health

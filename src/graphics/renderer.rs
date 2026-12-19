@@ -17,7 +17,7 @@ const MAX_FRAMES_IN_FLIGHT: u32 = 2;
 
 /// World height of the water plane. Lower valleys fill with water; the test hill
 /// (cubes at about y = 52 to 55, camera at y = 75) stays dry.
-const WATER_LEVEL: f32 = 45.0;
+pub const WATER_LEVEL: f32 = 45.0;
 
 /// Main renderer struct
 pub struct Renderer {
@@ -97,6 +97,8 @@ pub struct Renderer {
 
     // Colored cubes for test scene
     colored_cubes: Vec<ColoredCube>,
+    // Orange box that marks the player position
+    player_marker: Option<PlayerMarker>,
 
     // Terrain
     terrain: Option<crate::graphics::terrain::TerrainRenderer>,
@@ -125,6 +127,17 @@ struct ColoredCube {
     material_bind_group: BindGroup,
     shadow_bind_group: BindGroup,
     _model_buffer: Buffer,
+}
+
+/// Movable box that marks the player position
+#[derive(Debug)]
+struct PlayerMarker {
+    vertex_buffer: Arc<Buffer>,
+    index_buffer: Arc<Buffer>,
+    index_count: u32,
+    material_bind_group: BindGroup,
+    shadow_bind_group: BindGroup,
+    model_buffer: Buffer,
 }
 
 /// Camera uniform buffer
@@ -354,6 +367,9 @@ impl Renderer {
         // Create colored cubes, each resting on the rendered terrain surface
         let colored_cubes = Self::create_colored_cubes(&device, &queue, &pipeline_manager, terrain_ref)?;
 
+        // Movable player marker (shown when the game spawns a player)
+        let player_marker = Some(Self::create_player_marker(&device, &queue, &pipeline_manager, terrain_ref)?);
+
         // Objects write depth into the same sun shadow map as the terrain
         let object_shadow_pipeline = Self::create_object_shadow_pipeline(&device, &terrain_ref.object_shadow_layout);
         let test_shadow_bind_group = Self::create_object_shadow_bind_group(&device, &terrain_ref.object_shadow_layout, &terrain_ref.shadow_uniform_buffer, &test_model_buffer);
@@ -414,6 +430,7 @@ impl Renderer {
             test_shadow_bind_group,
             _test_model_buffer: test_model_buffer,
             colored_cubes,
+            player_marker,
             terrain,
             water,
             wireframe: false,
@@ -912,6 +929,81 @@ impl Renderer {
         Ok(cubes)
     }
 
+    /// Create the movable player marker: a small orange box with its own model buffer
+    fn create_player_marker(
+        device: &Arc<Device>,
+        queue: &Queue,
+        pipeline_manager: &PipelineManager,
+        terrain: &crate::graphics::terrain::TerrainRenderer,
+    ) -> Result<PlayerMarker> {
+        use wgpu::util::DeviceExt;
+
+        let vertices = [
+            Vertex { position: [-1.0, -1.0,  1.0], normal: [ 0.0,  0.0,  1.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [0.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0, -1.0,  1.0], normal: [ 0.0,  0.0,  1.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [1.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0,  1.0,  1.0], normal: [ 0.0,  0.0,  1.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [1.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0,  1.0,  1.0], normal: [ 0.0,  0.0,  1.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [0.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0, -1.0, -1.0], normal: [ 0.0,  0.0, -1.0], tangent: [-1.0,  0.0,  0.0, 1.0], uv: [0.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0,  1.0, -1.0], normal: [ 0.0,  0.0, -1.0], tangent: [-1.0,  0.0,  0.0, 1.0], uv: [1.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0,  1.0, -1.0], normal: [ 0.0,  0.0, -1.0], tangent: [-1.0,  0.0,  0.0, 1.0], uv: [1.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0, -1.0, -1.0], normal: [ 0.0,  0.0, -1.0], tangent: [-1.0,  0.0,  0.0, 1.0], uv: [0.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0,  1.0, -1.0], normal: [ 0.0,  1.0,  0.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [0.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0,  1.0, -1.0], normal: [ 0.0,  1.0,  0.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [1.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0,  1.0,  1.0], normal: [ 0.0,  1.0,  0.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [1.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0,  1.0,  1.0], normal: [ 0.0,  1.0,  0.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [0.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0, -1.0, -1.0], normal: [ 0.0, -1.0,  0.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [0.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0, -1.0, -1.0], normal: [ 0.0, -1.0,  0.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [1.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0, -1.0,  1.0], normal: [ 0.0, -1.0,  0.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [1.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0, -1.0,  1.0], normal: [ 0.0, -1.0,  0.0], tangent: [ 1.0,  0.0,  0.0, 1.0], uv: [0.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0, -1.0, -1.0], normal: [ 1.0,  0.0,  0.0], tangent: [ 0.0,  0.0, -1.0, 1.0], uv: [0.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0,  1.0, -1.0], normal: [ 1.0,  0.0,  0.0], tangent: [ 0.0,  0.0, -1.0, 1.0], uv: [1.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0,  1.0,  1.0], normal: [ 1.0,  0.0,  0.0], tangent: [ 0.0,  0.0, -1.0, 1.0], uv: [1.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [ 1.0, -1.0,  1.0], normal: [ 1.0,  0.0,  0.0], tangent: [ 0.0,  0.0, -1.0, 1.0], uv: [0.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0, -1.0, -1.0], normal: [-1.0,  0.0,  0.0], tangent: [ 0.0,  0.0,  1.0, 1.0], uv: [0.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0, -1.0,  1.0], normal: [-1.0,  0.0,  0.0], tangent: [ 0.0,  0.0,  1.0, 1.0], uv: [1.0, 0.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0,  1.0,  1.0], normal: [-1.0,  0.0,  0.0], tangent: [ 0.0,  0.0,  1.0, 1.0], uv: [1.0, 1.0], uv2: [0.0, 0.0] },
+            Vertex { position: [-1.0,  1.0, -1.0], normal: [-1.0,  0.0,  0.0], tangent: [ 0.0,  0.0,  1.0, 1.0], uv: [0.0, 1.0], uv2: [0.0, 0.0] },
+        ];
+        let indices: [u32; 36] = [
+            0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4, 8, 11, 10, 10, 9, 8,
+            12, 13, 14, 14, 15, 12, 16, 17, 18, 18, 19, 16, 20, 21, 22, 22, 23, 20,
+        ];
+        let vertex_buffer = Arc::new(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Player Marker Vertex Buffer"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        }));
+        let index_buffer = Arc::new(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Player Marker Index Buffer"),
+            contents: bytemuck::cast_slice(&indices),
+            usage: wgpu::BufferUsages::INDEX,
+        }));
+        let model_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Player Marker Model Buffer"),
+            contents: bytemuck::cast_slice(&glam::Mat4::IDENTITY.to_cols_array_2d()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let material_bind_group = Self::create_colored_material_bind_group(device, queue, pipeline_manager, [1.0, 0.45, 0.05], &model_buffer)?;
+        let shadow_bind_group = Self::create_object_shadow_bind_group(device, &terrain.object_shadow_layout, &terrain.shadow_uniform_buffer, &model_buffer);
+
+        Ok(PlayerMarker {
+            vertex_buffer,
+            index_buffer,
+            index_count: indices.len() as u32,
+            material_bind_group,
+            shadow_bind_group,
+            model_buffer,
+        })
+    }
+
+    /// Move the player marker to `center` (world position of the marker center)
+    pub fn set_player_marker(&mut self, center: glam::Vec3) {
+        let Some(marker) = &self.player_marker else { return };
+        // Box is 0.7 x 1.8 x 0.7 m (the character capsule is about 1.8 m tall)
+        let model = glam::Mat4::from_translation(center) * glam::Mat4::from_scale(glam::Vec3::new(0.35, 0.9, 0.35));
+        self.queue.write_buffer(&marker.model_buffer, 0, bytemuck::bytes_of(&model.to_cols_array_2d()));
+    }
+
     /// Create a model matrix uniform buffer for an object at `position`
     fn create_model_buffer(device: &Arc<Device>, position: glam::Vec3) -> Buffer {
         use wgpu::util::DeviceExt;
@@ -1143,6 +1235,7 @@ impl Renderer {
             let test_cube_index_count = self.test_cube_index_count;
             let test_shadow_bind_group = &self.test_shadow_bind_group;
             let colored_cubes = &self.colored_cubes;
+            let player_marker = &self.player_marker;
             terrain.render_shadow(encoder, |pass| {
                 pass.set_pipeline(pipeline);
 
@@ -1158,6 +1251,14 @@ impl Renderer {
                     pass.set_vertex_buffer(0, cube.vertex_buffer.slice(..));
                     pass.set_index_buffer(cube.index_buffer.slice(..), IndexFormat::Uint32);
                     pass.draw_indexed(0..cube.index_count, 0, 0..1);
+                }
+
+                // Player marker
+                if let Some(marker) = player_marker {
+                    pass.set_bind_group(0, &marker.shadow_bind_group, &[]);
+                    pass.set_vertex_buffer(0, marker.vertex_buffer.slice(..));
+                    pass.set_index_buffer(marker.index_buffer.slice(..), IndexFormat::Uint32);
+                    pass.draw_indexed(0..marker.index_count, 0, 0..1);
                 }
             });
         }
@@ -1214,6 +1315,14 @@ impl Renderer {
             render_pass.set_index_buffer(cube.index_buffer.slice(..), IndexFormat::Uint32);
             render_pass.set_bind_group(3, &cube.material_bind_group, &[]);
             render_pass.draw_indexed(0..cube.index_count, 0, 0..1);
+        }
+
+        // Draw player marker
+        if let Some(marker) = &self.player_marker {
+            render_pass.set_vertex_buffer(0, marker.vertex_buffer.slice(..));
+            render_pass.set_index_buffer(marker.index_buffer.slice(..), IndexFormat::Uint32);
+            render_pass.set_bind_group(3, &marker.material_bind_group, &[]);
+            render_pass.draw_indexed(0..marker.index_count, 0, 0..1);
         }
 
         Ok(())

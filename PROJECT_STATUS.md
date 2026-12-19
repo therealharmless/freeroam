@@ -64,10 +64,13 @@ See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [do
 | Terrain rendering | Working: LOD tiles, biome blending, frustum culling, sun shadows |
 | Debug overlay | Working: egui overlay |
 | ECS | Framework with custom component storage |
-| Physics | Stub (Jolt disabled, Rapier3D planned) |
+| Physics | Working: Rapier3D world, terrain heightfield collider, dynamic/kinematic bodies, rays and shape casts |
+| Character controller | Working: Rapier kinematic character controller with collide-and-slide, gravity, jump and crouch speed |
+| Vehicle physics | Working: dynamic chassis box, 4 raycast suspension wheels, tire grip, throttle/brake/steer, auto gearbox |
+| World map | Working: height/water queries and chunk streaming (256 m chunks, 65 x 65 grid, radius 2 around the focus) |
 | AI | Framework: behavior trees and agent types |
 | Audio | Stub: mixer and spatial types, no playback |
-| World streaming / vegetation / weather | Data structures and helpers |
+| World streaming / vegetation / weather | `WorldMap` streams chunks around the camera; vegetation and weather are data structures and helpers |
 | Assets | glTF loader and texture helpers, incomplete |
 | Water | Working: radial plane mesh, Gerstner waves, Fresnel blend of reflection, refraction and volume color, drawn in the transparent pass |
 | Transparent pass | Working: draws water, resolves the MSAA target into the HDR texture |
@@ -247,13 +250,13 @@ cargo run --release --bin freeroam
 4. **Warning cleanup** - done: 0 code warnings, `cascade_count` removed
 
 ### Phase 2: Physics and gameplay
-5. **Integrate Rapier3D** - replace the physics stubs
-6. **Vehicle physics** - arcade-style driving
-7. **Character controller** - walking, running, jumping
-8. **Player integration** - camera + character + vehicle
+5. **Integrate Rapier3D** - done: `PhysicsWorld` uses Rapier3D 0.36, terrain heightfield collider, fixed step in `App::fixed_update`
+6. **Vehicle physics** - done: arcade driving on a dynamic chassis with 4 raycast suspension wheels (`src/physics/vehicle.rs`)
+7. **Character controller** - done: Rapier kinematic character controller (`src/physics/character.rs`)
+8. **Player integration** - on-foot done: `Player` spawns on the terrain, WASD + mouse + Space/Shift/C drive the character, a third-person camera follows it, and an orange marker box shows the player position. Open: vehicle enter/exit in the running game
 
 ### Phase 3: World and AI
-9. **World streaming** - chunk loading and unloading
+9. **World streaming** - started: `WorldMap` (`src/world/map.rs`) loads and unloads height/water chunks around the camera; terrain tile meshing and physics colliders are not streamed yet
 10. **Navigation mesh** - Recast/Detour or custom
 11. **AI behavior trees** - pedestrian, driver and police logic
 12. **Wanted system** - police spawning, pursuit, escalation

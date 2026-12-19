@@ -1,9 +1,15 @@
 //! Main application loop and initialization
 
 use crate::engine::{Config, Time};
-use crate::graphics::{Renderer, camera::{CameraController, CameraInput, Vec2}};
+use crate::graphics::{Renderer, camera::{CameraInput, Vec2}};
+use crate::gameplay::player::{Player, PlayerInput};
+use glam::Vec3;
 use crate::ui::debug_overlay::DebugOverlay;
 use crate::assets::AssetManager;
+use crate::graphics::terrain::{HeightmapSampler, TerrainConfig};
+use crate::physics::world::{PhysicsConfig, PhysicsWorld};
+use crate::world::map::WorldMap;
+use crate::graphics::renderer::WATER_LEVEL;
 use wgpu;
 use winit::{
     application::ApplicationHandler,
@@ -25,15 +31,19 @@ pub struct App {
     renderer: Option<Renderer>,
     debug_overlay: Option<DebugOverlay>,
     asset_manager: Option<AssetManager>,
+    physics_world: Option<PhysicsWorld>,
+    world_map: Option<WorldMap>,
     time: Time,
     fixed_accumulator: Duration,
     last_frame_time: Instant,
     running: bool,
     minimized: bool,
 
-    // Camera and input
-    camera_controller: CameraController,
+    // Player and input
+    player: Option<Player>,
     camera_input: CameraInput,
+    jump_was_down: bool,
+    trace_timer: f32,
     #[allow(dead_code)]
     last_mouse_position: Option<winit::dpi::PhysicalPosition<f64>>,
     cursor_captured: bool,
@@ -50,15 +60,19 @@ impl App {
             renderer: None,
             debug_overlay: None,
             asset_manager: None,
+            physics_world: None,
+            world_map: None,
             time: Time::new(),
             fixed_accumulator: Duration::ZERO,
             last_frame_time: Instant::now(),
             running: true,
             minimized: false,
 
-            // Camera and input
-            camera_controller: CameraController::default(),
+            // Player and input
+            player: None,
             camera_input: CameraInput::default(),
+            jump_was_down: false,
+            trace_timer: 0.0,
             last_mouse_position: None,
             cursor_captured: false,
         })
@@ -128,15 +142,10 @@ impl App {
         }
 
         // Initialize renderer
-        let renderer = block_on(Renderer::new(
+        let mut renderer = block_on(Renderer::new(
             window.clone(),
             &self.config.graphics,
         ))?;
-
-        // Initialize camera controller with the renderer's camera
-        self.camera_controller = CameraController::default();
-        self.camera_controller.mode = crate::graphics::camera::CameraMode::Free;
-        self.camera_controller.rotation_speed = 0.0022 * self.config.gameplay.mouse_sensitivity;
 
         // Initialize debug overlay
         let debug_overlay = DebugOverlay::new(&renderer, &self.config.debug)?;
@@ -144,8 +153,59 @@ impl App {
         // Initialize asset manager
         let asset_manager = AssetManager::new(&renderer)?;
 
+        // World map: same tiling as the terrain (256 m tiles, 65 x 65 grid, water at WATER_LEVEL)
+        let terrain_cfg = TerrainConfig::default();
+        let world_map = WorldMap::new(
+            terrain_cfg.tile_size,
+            terrain_cfg.height_scale,
+            terrain_cfg.tile_size,
+            terrain_cfg.tile_resolution,
+            2,
+            WATER_LEVEL,
+        );
+
+        // Physics world with one terrain heightfield around the origin (1024 m, 4 m cells)
+        let mut physics_world = {
+            let sampler = HeightmapSampler::new(terrain_cfg.tile_size, terrain_cfg.height_scale);
+            let res = 257u32;
+            let size = 1024.0f32;
+            let mut heights = vec![0.0f32; (res * res) as usize];
+            for iz in 0..res {
+                for ix in 0..res {
+                    let wx = (ix as f32 / (res - 1) as f32 - 0.5) * size;
+                    let wz = (iz as f32 / (res - 1) as f32 - 0.5) * size;
+                    heights[(iz * res + ix) as usize] = sampler.sample(wx, wz);
+                }
+            }
+            let mut physics = PhysicsWorld::new(PhysicsConfig::default())?;
+            physics.add_heightfield(&heights, res, res, size, 1.0);
+            info!("Physics world ready: {} bodies, terrain heightfield {}x{} over {} m", physics.body_count(), res, res, size);
+            physics
+        };
+
+        // Spawn the player on the terrain near the hill with the test cubes
+        let mut world_map = world_map;
+        let spawn_x = 26.0;
+        let spawn_z = 113.0;
+        let spawn = Vec3::new(spawn_x, world_map.height_at(spawn_x, spawn_z) + 0.5, spawn_z);
+        let mut player = Player::new(&mut physics_world, spawn)?;
+        player.camera_mut().set_aspect(renderer.camera.aspect);
+        player.camera_mut().set_fov(70.0);
+        renderer.camera.position = player.camera().position;
+        renderer.camera.rotation = player.camera().rotation;
+        renderer.camera.set_fov(player.camera().fov.to_degrees());
+        renderer.set_player_marker(player.position() + Vec3::Y * 0.9);
+        info!("Player spawned at {:?} (terrain height {:.2})", spawn, world_map.height_at(spawn_x, spawn_z));
+
+        let initial_focus = renderer.camera.position;
+        let initial_update = world_map.update(initial_focus);
+        info!("World map ready: {} chunks loaded near {:?} (water level {})", initial_update.loaded.len(), initial_focus, WATER_LEVEL);
+
         self.window = Some(window);
         self.renderer = Some(renderer);
+        self.physics_world = Some(physics_world);
+        self.world_map = Some(world_map);
+        self.player = Some(player);
         self.debug_overlay = Some(debug_overlay);
         self.asset_manager = Some(asset_manager);
         self.last_frame_time = Instant::now();
@@ -177,24 +237,81 @@ impl App {
 
     /// Fixed timestep update (60 Hz)
     fn fixed_update(&mut self) -> Result<()> {
-        // Physics simulation
-        // Gameplay logic
-        // AI updates
+        let dt = self.time.fixed_delta_seconds().max(1.0 / 240.0);
+
+        // Player input from the camera key state
+        let space = self.camera_input.up;
+        let input = PlayerInput {
+            move_direction: Vec3::new(
+                (self.camera_input.right as i32 - self.camera_input.left as i32) as f32,
+                0.0,
+                (self.camera_input.forward as i32 - self.camera_input.backward as i32) as f32,
+            ),
+            jump: space && !self.jump_was_down,
+            crouch: self.camera_input.down,
+            sprint: self.camera_input.sprint,
+            ..Default::default()
+        };
+        self.jump_was_down = space;
+
+        // Player update (character movement, camera follow) and physics step
+        if let (Some(player), Some(physics)) = (&mut self.player, &mut self.physics_world) {
+            player.update(physics, dt, &input);
+            physics.step(dt, 1);
+        }
         Ok(())
     }
 
     /// Variable timestep update
     fn variable_update(&mut self) -> Result<()> {
-        // Update camera from keyboard/mouse input
         let dt = self.time.delta_seconds().min(0.1);
+
+        // Mouse look turns the player camera; copy it to the renderer camera and move the player marker
         if let Some(renderer) = &mut self.renderer {
-            if self.cursor_captured {
-                self.camera_controller.update(renderer.camera_mut(), dt, &self.camera_input);
+            if let Some(player) = &mut self.player {
+                if self.cursor_captured {
+                    let sens = 0.0022 * self.config.gameplay.mouse_sensitivity;
+                    let d = self.camera_input.mouse_delta;
+                    player.camera_mut().rotate(-d.x * sens, -d.y * sens);
+                }
+                player.camera_mut().set_aspect(renderer.camera.aspect);
+                renderer.camera.position = player.camera().position;
+                renderer.camera.rotation = player.camera().rotation;
+                renderer.camera.set_fov(player.camera().fov.to_degrees());
+                renderer.set_player_marker(player.position() + Vec3::Y * 0.9);
             }
         }
         // Mouse motion is relative per frame; reset it after use
         self.camera_input.mouse_delta = Vec2::ZERO;
         self.camera_input.scroll_delta = 0.0;
+
+        // Optional player trace for control tests: set FREEROAM_TRACE=1
+        if std::env::var_os("FREEROAM_TRACE").is_some() {
+            self.trace_timer += dt;
+            if self.trace_timer >= 0.2 {
+                self.trace_timer = 0.0;
+                if let Some(player) = &self.player {
+                    let p = player.position();
+                    let c = player.camera();
+                    info!(
+                        target: "trace",
+                        "pos=({:.2},{:.2},{:.2}) ground={} state={:?} yaw={:.1} pitch={:.1} cursor={} keys=W{}A{}S{}D{} Sp{} Sh{} C{}",
+                        p.x, p.y, p.z, player.is_on_ground(), player.character_state(),
+                        c.rotation.x.to_degrees(), c.rotation.y.to_degrees(), self.cursor_captured,
+                        self.camera_input.forward as u8, self.camera_input.left as u8, self.camera_input.backward as u8,
+                        self.camera_input.right as u8, self.camera_input.up as u8, self.camera_input.sprint as u8, self.camera_input.down as u8,
+                    );
+                }
+            }
+        }
+
+        // Stream map chunks around the camera
+        if let (Some(renderer), Some(map)) = (&self.renderer, &mut self.world_map) {
+            let update = map.update(renderer.camera.position);
+            if !update.is_empty() {
+                info!("Map chunks: loaded {}, unloaded {}, total {}", update.loaded.len(), update.unloaded.len(), map.loaded_count());
+            }
+        }
 
         // Update animations
         // Prepare render data
@@ -343,6 +460,7 @@ impl App {
         self.camera_input.sprint = false;
         self.camera_input.right_mouse_down = false;
         self.camera_input.mouse_delta = Vec2::ZERO;
+        self.jump_was_down = false;
     }
 
     /// Update a movement flag for a key. Returns true when the key is a movement key.
@@ -364,6 +482,9 @@ impl App {
     fn handle_keyboard_input(&mut self, event: KeyEvent) {
         if let PhysicalKey::Code(code) = event.physical_key {
             let pressed = event.state == ElementState::Pressed;
+            if std::env::var_os("FREEROAM_TRACE").is_some() {
+                info!(target: "key", "{:?} pressed={} repeat={}", code, pressed, event.repeat);
+            }
             if code == KeyCode::Escape && pressed && !event.repeat {
                 // Release the mouse so the user can use the UI; press again to recapture
                 self.set_cursor_captured(!self.cursor_captured);
