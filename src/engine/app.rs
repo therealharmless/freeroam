@@ -34,6 +34,7 @@ pub struct App {
     // Camera and input
     camera_controller: CameraController,
     camera_input: CameraInput,
+    #[allow(dead_code)]
     last_mouse_position: Option<winit::dpi::PhysicalPosition<f64>>,
     cursor_captured: bool,
 }

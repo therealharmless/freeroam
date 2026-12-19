@@ -3,6 +3,7 @@
 use glam::Vec3;
 
 /// Spatial audio processor
+#[allow(dead_code)]
 pub struct SpatialAudio {
     listener: AudioListener,
     hrir_database: HRIRDatabase,
@@ -51,6 +52,7 @@ impl AudioListener {
 }
 
 /// HRTF (Head-Related Transfer Function) database
+#[allow(dead_code)]
 pub struct HRIRDatabase {
     hrir_data: Vec<HRIRData>,
     sample_rate: u32,

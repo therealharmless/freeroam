@@ -42,6 +42,7 @@ pub enum PoliceState {
 }
 
 /// Police AI controller
+#[allow(dead_code)]
 pub struct PoliceAI {
     unit_type: PoliceUnitType,
     state: PoliceState,

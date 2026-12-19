@@ -14,7 +14,8 @@ Many gameplay systems are stubs or early frameworks. See [PROJECT_STATUS.md](PRO
 - **PBR rendering**: forward PBR pipeline (`shaders/pbr.vert.wgsl`, `shaders/pbr.frag.wgsl`) into an HDR target.
 - **Antialiasing**: 4x MSAA on the HDR scene target. The sky pass resolves it before FXAA.
 - **Terrain**: procedural heightmap terrain with LOD tiles, biome blending and frustum culling (`src/graphics/terrain.rs`).
-- **Shadows**: one sun shadow map. Terrain and test cubes cast into it. Terrain and PBR objects receive it.
+- **Shadows**: one sun shadow map (4096 x 4096, 800 m box, soft edge fade). Terrain and test cubes cast into it. Terrain and PBR objects receive it.
+- **Water**: a large radial water plane with Gerstner waves, alpha blended in the transparent pass, at world height 45 (fills the low valleys around the test hill).
 - **Sky**: full-screen sky pass (`shaders/sky.vert.wgsl`, `shaders/sky.frag.wgsl`).
 - **Post-processing**: FXAA, bloom, and a final tonemap/grade pass.
 - **Debug overlay**: egui-based overlay (FPS and frame stats).
@@ -27,7 +28,6 @@ Many gameplay systems are stubs or early frameworks. See [PROJECT_STATUS.md](PRO
 - **AI**: behavior trees and agent types (`src/ai/`).
 - **World streaming, vegetation, weather**: data structures and helpers (`src/world/`).
 - **Asset loading**: glTF and texture helpers (`src/assets/`).
-- **Water**: stub pipeline (`src/graphics/water.rs`).
 
 ## Requirements
 
@@ -106,9 +106,10 @@ PROJECT_STATUS.md    Dated status and notes for each system
 ## Known limitations
 
 - Physics is not integrated.
-- Water and transparent passes are empty.
-- The sun shadow map covers a 400 m box fitted around the camera.
+- The sun shadow map covers an 800 m box fitted around the camera.
   Things outside the box are lit. The shadow fades out near the box edge.
+- Water uses placeholder textures (flat normal maps, no foam, no caustics, simple reflection gradient).
+  It does not sample the scene depth or the sky yet.
 - The terrain shadows are soft because the sun is low (about 28 degrees).
 
 ## License

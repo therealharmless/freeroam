@@ -253,6 +253,7 @@ pub struct CrowdSimulation {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct CrowdAgent {
     position: Vec3,
     velocity: Vec3,

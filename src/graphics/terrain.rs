@@ -91,6 +91,7 @@ pub struct TerrainRenderer {
     pub terrain_buffer: Buffer,
 
     // Shadow mapping (one cascade fitted around the camera)
+    #[allow(dead_code)]
     shadow_texture: Texture,
     pub shadow_view: TextureView,
     pub shadow_sampler: Sampler,
@@ -108,13 +109,13 @@ pub struct TerrainRenderer {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ShadowUniform {
+pub struct ShadowUniform {
     light_view_proj: [[f32; 4]; 4],
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct TerrainUniform {
+pub struct TerrainUniform {
     view_proj: [[f32; 4]; 4],
     view: [[f32; 4]; 4],
     camera_pos: [f32; 3],
@@ -320,8 +321,9 @@ impl TerrainRenderer {
             source: ShaderSource::Wgsl(include_str!("../../shaders/terrain.frag.wgsl").into()),
         });
 
-        // Shadow map resources
-        let shadow_map_size: u32 = 2048;
+        // Shadow map resources: 4096 x 4096 keeps the same world texel size (about 0.2 m)
+        // as the old 2048 map over 400 m, but covers an 800 m box
+        let shadow_map_size: u32 = 4096;
         let shadow_texture = device.create_texture(&TextureDescriptor {
             label: Some("Terrain Shadow Map"),
             size: Extent3d { width: shadow_map_size, height: shadow_map_size, depth_or_array_layers: 1 },
@@ -612,11 +614,11 @@ impl TerrainRenderer {
         let fwd = camera.forward();
         let flat_fwd = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
         // Center the shadow box slightly ahead of the camera
-        let center = camera.position + flat_fwd * 80.0;
-        let eye = center - light.direction * 300.0;
+        let center = camera.position + flat_fwd * 100.0;
+        let eye = center - light.direction * 500.0;
         let view = Mat4::look_at_rh(eye, center, Vec3::Y);
-        let half_extent = 200.0_f32;
-        let proj = Mat4::orthographic_rh(-half_extent, half_extent, -half_extent, half_extent, 1.0, 600.0);
+        let half_extent = 400.0_f32;
+        let proj = Mat4::orthographic_rh(-half_extent, half_extent, -half_extent, half_extent, 1.0, 1000.0);
         let vp = proj * view;
         let uniform = ShadowUniform { light_view_proj: vp.to_cols_array_2d() };
         queue.write_buffer(&self.shadow_uniform_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -821,6 +823,7 @@ impl TerrainRenderer {
         }
     }
 
+    #[allow(dead_code)]
     fn update_tile_lod(&self, tile: &mut TerrainTile, camera: &Camera) {
         Self::update_tile_lod_static(tile, camera, self.config.lod_distances, self.config.max_lod);
     }
@@ -974,6 +977,7 @@ struct BiomeData {
 }
 
 /// Procedural heightmap sampler
+#[allow(dead_code)]
 pub struct HeightmapSampler {
     tile_size: f32,
     height_scale: f32,

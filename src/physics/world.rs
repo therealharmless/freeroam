@@ -20,6 +20,7 @@ impl BroadPhaseLayer {
 }
 
 #[derive(Debug, Default, Clone)]
+#[allow(dead_code)]
 pub struct BroadPhaseLayerInterface {
     num_layers: usize,
 }
@@ -184,6 +185,7 @@ pub struct PhysicsBody {
 }
 
 /// Physics world wrapper (simplified since Jolt is disabled)
+#[allow(dead_code)]
 pub struct PhysicsWorld {
     config: PhysicsConfig,
     bodies: HashMap<BodyID, PhysicsBody>,

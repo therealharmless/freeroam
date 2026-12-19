@@ -5,6 +5,7 @@ use glam::{Vec3, Mat4, Quat, Vec4};
 use std::collections::VecDeque;
 
 /// Debug render system for drawing lines, shapes, text
+#[allow(dead_code)]
 pub struct DebugRenderer {
     // Line rendering
     line_pipeline: RenderPipeline,

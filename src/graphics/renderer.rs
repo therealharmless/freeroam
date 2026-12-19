@@ -15,6 +15,10 @@ use tracing::{info, debug};
 /// Maximum frames in flight (double/triple buffering)
 const MAX_FRAMES_IN_FLIGHT: u32 = 2;
 
+/// World height of the water plane. Lower valleys fill with water; the test hill
+/// (cubes at about y = 52 to 55, camera at y = 75) stays dry.
+const WATER_LEVEL: f32 = 45.0;
+
 /// Main renderer struct
 pub struct Renderer {
     // Core wgpu objects
@@ -97,6 +101,9 @@ pub struct Renderer {
     // Terrain
     terrain: Option<crate::graphics::terrain::TerrainRenderer>,
 
+    // Water plane (drawn in the transparent pass)
+    water: crate::graphics::water::WaterRenderer,
+
     // Debug
     pub wireframe: bool,
     pub show_bounds: bool,
@@ -108,6 +115,7 @@ pub struct Renderer {
 
 /// Simple colored cube for test scene
 #[derive(Debug)]
+#[allow(dead_code)]
 struct ColoredCube {
     position: glam::Vec3,
     color: [f32; 3],
@@ -122,7 +130,7 @@ struct ColoredCube {
 /// Camera uniform buffer
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct CameraUniform {
+pub struct CameraUniform {
     view_proj: [[f32; 4]; 4],
     view: [[f32; 4]; 4],
     proj: [[f32; 4]; 4],
@@ -133,7 +141,7 @@ struct CameraUniform {
 /// Light uniform buffer
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct LightUniform {
+pub struct LightUniform {
     direction: [f32; 3],
     _padding1: f32,
     color: [f32; 3],
@@ -145,7 +153,7 @@ struct LightUniform {
 /// Layout matches the WGSL GlobalUniform (48 bytes, vec3 aligned to 16).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct GlobalUniform {
+pub struct GlobalUniform {
     time: f32,
     delta_time: f32,
     resolution: [f32; 2],
@@ -309,6 +317,17 @@ impl Renderer {
         let (global_uniform, global_buffer, global_bind_group) =
             Self::create_global_uniforms(&device, &pipeline_manager, &surface_config);
 
+        // Water: shares the camera, light and global uniform buffers; MSAA matches the HDR target
+        let water = crate::graphics::water::WaterRenderer::new(
+            &device,
+            &queue,
+            crate::graphics::pipeline::SCENE_FORMAT,
+            msaa_samples,
+            &camera_buffer,
+            &light_buffer,
+            &global_buffer,
+            WATER_LEVEL,
+        );
 
 
         // Frame synchronization using device poll (simplified - no fences for now)
@@ -396,6 +415,7 @@ impl Renderer {
             _test_model_buffer: test_model_buffer,
             colored_cubes,
             terrain,
+            water,
             wireframe: false,
             show_bounds: false,
             frame_start: std::time::Instant::now(),
@@ -1000,7 +1020,7 @@ impl Renderer {
     }
 
     /// Color attachment for a scene render pass. When MSAA is on, the last scene pass
-    /// (the sky pass) resolves the multisampled target into the HDR texture.
+    /// (the transparent pass) resolves the multisampled target into the HDR texture.
     fn scene_color_attachment(&self, load: LoadOp<Color>, resolve: bool) -> RenderPassColorAttachment<'_> {
         RenderPassColorAttachment {
             view: self.scene_attachment(),
@@ -1031,6 +1051,7 @@ impl Renderer {
 
         // Update uniforms
         self.update_uniforms(time);
+        self.water.update(&self.camera, time, &self.queue);
 
         // Render passes
         self.render_shadow_pass(&mut encoder)?;
@@ -1205,9 +1226,8 @@ impl Renderer {
 
     fn render_sky_pass(&mut self, encoder: &mut CommandEncoder, frame: &Frame) -> Result<()> {
         // Sky/atmosphere rendering (full-screen triangle, depth test at far plane).
-        // This is the last scene pass, so the MSAA target resolves into the HDR texture here.
         let _ = frame;
-        let color_attachment = self.scene_color_attachment(LoadOp::Load, true);
+        let color_attachment = self.scene_color_attachment(LoadOp::Load, false);
         let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Sky Pass"),
             color_attachments: &[Some(color_attachment)],
@@ -1232,8 +1252,28 @@ impl Renderer {
         Ok(())
     }
 
-    fn render_transparent_pass(&mut self, _encoder: &mut CommandEncoder, _frame: &Frame) -> Result<()> {
-        // Transparent objects (water, glass, particles)
+    fn render_transparent_pass(&mut self, encoder: &mut CommandEncoder, frame: &Frame) -> Result<()> {
+        // Transparent objects (water, glass, particles). This is the last scene pass, so the
+        // MSAA target resolves into the single-sample HDR texture here.
+        let color_attachment = self.scene_color_attachment(LoadOp::Load, true);
+        let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Transparent Pass"),
+            color_attachments: &[Some(color_attachment)],
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &frame.depth_view,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        // Water plane: alpha blended, depth tested against the scene, no depth write
+        self.water.render(&mut render_pass);
+
         Ok(())
     }
 

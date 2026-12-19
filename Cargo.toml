@@ -218,11 +218,6 @@ xinput = [
 # BUILD
 # ============================================================================
 
-[build-dependencies]
-# For shader compilation at build time
-naga = { version = "30", features = ["wgsl-out", "spv-out"] }
-shaderc = { version = "0.10", optional = true }  # For GLSL -> SPIR-V
-
 [package.metadata.release]
 sign = true
 tag-prefix = "v"

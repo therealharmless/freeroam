@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use tracing::info;
 
 /// Audio mixer for managing multiple audio sources
+#[allow(dead_code)]
 pub struct AudioMixer {
     master_volume: f32,
     music_volume: f32,

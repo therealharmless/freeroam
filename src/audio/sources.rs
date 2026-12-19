@@ -27,6 +27,7 @@ pub trait AudioSource: Send + Sync {
 }
 
 /// Audio buffer source (for loaded audio files)
+#[allow(dead_code)]
 pub struct BufferSource {
     asset: Handle<AudioAsset>,
     volume: f32,
@@ -158,6 +159,7 @@ impl AudioSource for BufferSource {
 }
 
 /// Streaming source (for large audio files)
+#[allow(dead_code)]
 pub struct StreamingSource {
     file_path: String,
     volume: f32,
@@ -281,6 +283,7 @@ impl AudioSource for StreamingSource {
 }
 
 /// Synthesis source (for procedural audio)
+#[allow(dead_code)]
 pub struct SynthesisSource {
     synth_type: SynthType,
     volume: f32,

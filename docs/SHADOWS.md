@@ -7,7 +7,7 @@ Terrain and PBR objects sample it to receive shadows.
 
 The shadow map lives in `TerrainRenderer` (`src/graphics/terrain.rs`):
 
-- `shadow_texture`: `Depth32Float`, 2048 x 2048, one layer.
+- `shadow_texture`: `Depth32Float`, 4096 x 4096, one layer.
 - `shadow_sampler`: comparison sampler with `CompareFunction::LessEqual` and linear filtering.
 - `shadow_uniform_buffer`: one 4x4 `light_view_proj` matrix.
 - `shadow_view`, `shadow_sampler` and `shadow_uniform_buffer` are public. `Renderer` reuses them to build the PBR shadow bind group.
@@ -17,10 +17,10 @@ The shadow map lives in `TerrainRenderer` (`src/graphics/terrain.rs`):
 `TerrainRenderer::update_shadow` fits an orthographic box around the camera every frame:
 
 - `flat_fwd` is the camera forward vector flattened on the ground plane.
-- `center = camera.position + flat_fwd * 80`.
-- `eye = center - light.direction * 300`.
+- `center = camera.position + flat_fwd * 100`.
+- `eye = center - light.direction * 500`.
 - View: `look_at_rh(eye, center, Y)`.
-- Projection: orthographic, `half_extent = 200` (a 400 m box), near 1, far 600.
+- Projection: orthographic, `half_extent = 400` (an 800 m box), near 1, far 1000.
 
 Objects outside the box get no shadow and are treated as lit.
 
@@ -84,6 +84,6 @@ Shadowed regions then show as dark gray on the cubes.
 
 ## Known limits
 
-- One cascade only. The box moves with the camera, so distant objects outside 400 m get no shadow.
+- One cascade only. The box moves with the camera, so distant objects outside 800 m get no shadow.
 - No front-face culling in the shadow pass. Clay-acne is avoided with bias instead.
 - The shadow fades out over the last 5 percent of the box, so shadows near the box edge get weaker.

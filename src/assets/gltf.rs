@@ -11,6 +11,7 @@ use gltf::{Document, Primitive};
 use tracing::info;
 
 /// glTF loader
+#[allow(dead_code)]
 pub struct GltfLoader {
     device: Arc<Device>,
     queue: Arc<Queue>,
@@ -424,6 +425,7 @@ pub fn load_gltf_from_bytes(
 }
 
 /// Animation player for runtime animation
+#[allow(dead_code)]
 pub struct AnimationPlayer {
     current_animation: Option<usize>,
     current_time: f32,

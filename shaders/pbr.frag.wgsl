@@ -352,7 +352,7 @@ fn evaluate_ibl(
     return diffuse + specular;
 }
 
-const SHADOW_MAP_SIZE: f32 = 2048.0;
+const SHADOW_MAP_SIZE: f32 = 4096.0;
 const SHADOW_DEPTH_BIAS: f32 = 0.001;
 const SHADOW_NORMAL_BIAS: f32 = 0.15;
 

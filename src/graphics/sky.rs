@@ -6,6 +6,7 @@ use wgpu::*;
 use glam::{Vec3, Mat4, FloatExt};
 
 /// Sky rendering system
+#[allow(dead_code)]
 pub struct SkyRenderer {
     // Pipelines
     sky_pipeline: RenderPipeline,

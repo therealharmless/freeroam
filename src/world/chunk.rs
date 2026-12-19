@@ -5,6 +5,7 @@ use glam::Vec3;
 use std::collections::HashMap;
 
 /// World chunk containing all data for a region
+#[allow(dead_code)]
 pub struct WorldChunk {
     metadata: ChunkMetadata,
     terrain: Option<TerrainData>,

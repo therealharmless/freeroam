@@ -35,7 +35,6 @@ pub struct GraphicsConfig {
     pub enable_debug_markers: bool,
     pub texture_anisotropy: u32,
     pub shadow_map_size: u32,
-    pub cascade_count: u32,
     pub vsync: bool,
 }
 
@@ -137,8 +136,7 @@ impl Default for GraphicsConfig {
             shader_hot_reload: true,
             enable_debug_markers: true,
             texture_anisotropy: 16,
-            shadow_map_size: 2048,
-            cascade_count: 4,
+            shadow_map_size: 4096,
             vsync: true,
         }
     }

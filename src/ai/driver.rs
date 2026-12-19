@@ -225,6 +225,7 @@ impl RoadNetwork {
 }
 
 /// Driver AI controller
+#[allow(dead_code)]
 pub struct DriverAI {
     driver_type: DriverType,
     state: DriverState,

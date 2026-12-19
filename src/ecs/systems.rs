@@ -13,6 +13,7 @@ pub trait System {
 }
 
 /// World containing entities and components
+#[allow(dead_code)]
 pub struct World {
     entities: SlotMap<Entity, EntityData>,
     components: HashMap<std::any::TypeId, Box<dyn ComponentStorage>>,
@@ -27,6 +28,7 @@ struct EntityData {
 
 trait ComponentStorage: Send + Sync {
     fn remove(&mut self, entity: Entity);
+    #[allow(dead_code)]
     fn clear(&mut self);
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;

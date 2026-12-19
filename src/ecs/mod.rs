@@ -1,4 +1,5 @@
 //! Entity Component System
+#![allow(ambiguous_glob_reexports)]
 
 pub mod components;
 pub mod systems;

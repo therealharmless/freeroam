@@ -9,6 +9,7 @@ use anyhow::Result;
 use std::cell::RefCell;
 
 /// Debug overlay using egui
+#[allow(dead_code)]
 pub struct DebugOverlay {
     egui_context: Context,
     egui_renderer: egui_wgpu::Renderer,
@@ -185,6 +186,7 @@ impl DebugOverlay {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn draw_ui(&mut self, ctx: &Context, time: &Time, config: &mut DebugConfig) {
         // Main menu bar
         TopBottomPanel::top("menu_bar").show(ctx, |ui| {

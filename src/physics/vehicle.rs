@@ -187,6 +187,7 @@ pub struct VehicleState {
 }
 
 /// Vehicle physics controller (stubbed)
+#[allow(dead_code)]
 pub struct VehiclePhysics {
     config: VehicleConfig,
     vehicle_id: BodyID,

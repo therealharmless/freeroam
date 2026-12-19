@@ -40,7 +40,6 @@ pub struct PipelineManager {
     bloom_fragment: ShaderModule,
 
     // Config for reload
-    surface_format: TextureFormat,
     config: GraphicsConfig,
 
     // Bind group layout for post-processing (used by post pipeline)
@@ -173,7 +172,6 @@ impl PipelineManager {
             post_fragment,
             fxaa_fragment,
             bloom_fragment,
-            surface_format,
             config: config.clone(),
         })
     }

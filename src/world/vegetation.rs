@@ -73,6 +73,7 @@ impl VegetationRegistry {
 }
 
 /// Vegetation system for procedural placement and rendering
+#[allow(dead_code)]
 pub struct VegetationSystem {
     config: VegetationConfig,
     registry: VegetationRegistry,
@@ -424,6 +425,7 @@ pub struct VegetationStats {
 }
 
 /// Procedural vegetation placement using noise
+#[allow(dead_code)]
 pub struct ProceduralVegetation {
     noise: Perlin,
     seed: u32,

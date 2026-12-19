@@ -8,6 +8,7 @@ use glam::{Vec3, Quat};
 use anyhow::Result;
 
 /// Player controller managing on-foot and vehicle states
+#[allow(dead_code)]
 pub struct Player {
     // Character controller (on-foot)
     character: CharacterController,

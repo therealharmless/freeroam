@@ -43,6 +43,7 @@ pub enum PedestrianState {
 }
 
 /// Pedestrian AI controller
+#[allow(dead_code)]
 pub struct PedestrianAI {
     pedestrian_type: PedestrianType,
     state: PedestrianState,

@@ -10,8 +10,9 @@
 
 FreeRoam is a GTA-inspired open-world game and engine in Rust using wgpu and winit:
 - Forward PBR rendering into an HDR target (`Rgba16Float`) with 4x MSAA, resolved to a single-sample texture before FXAA
-- One sun shadow map (2048 x 2048, 400 m box around the camera) with a soft fade at the box edge
+- One sun shadow map (4096 x 4096, 800 m box around the camera) with a soft fade at the box edge
 - Sky pass (full-screen triangle, depth tested at the far plane)
+- Water pass: a radial water plane with Gerstner waves, alpha blended in the transparent pass, at world height 45
 - Post-processing chain: FXAA, bloom (extract, two blur pairs), final tonemap and grade pass
 - Procedural terrain with LOD tiles, biome blending and frustum culling
 - ECS module with custom component storage
@@ -33,8 +34,9 @@ See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [do
 - **Cubes cast and receive shadows**: the cubes and the terrain write depth into the same sun shadow map. Terrain and cubes sample it to receive shadows
 
 ### Shadow notes
-- One sun shadow map owned by `TerrainRenderer`: `Depth32Float`, 2048 x 2048
-- Fitted every frame: center = camera position + flat forward * 80, half extent 200, near 1, far 600
+- One sun shadow map owned by `TerrainRenderer`: `Depth32Float`, 4096 x 4096
+- Fitted every frame: center = camera position + flat forward * 100, half extent 400, near 1, far 1000
+- The 4096 map over 800 m keeps the old texel size (about 0.2 m) and covers twice the area
 - Terrain draws first in the shadow pass, then cubes with `shaders/shadow_object.vert.wgsl`
 - Lookup: comparison sampler is `LessEqual`, sampled at LOD 0 with `textureSampleCompareLevel`, 3x3 PCF with 0.75-texel offsets
 - Bias values: terrain depth 0.001 / normal 0.3, PBR depth 0.001 / normal 0.15
@@ -67,7 +69,8 @@ See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [do
 | Audio | Stub: mixer and spatial types, no playback |
 | World streaming / vegetation / weather | Data structures and helpers |
 | Assets | glTF loader and texture helpers, incomplete |
-| Water | Stub, not connected to a pass |
+| Water | Working: radial plane mesh, Gerstner waves, Fresnel blend of reflection, refraction and volume color, drawn in the transparent pass |
+| Transparent pass | Working: draws water, resolves the MSAA target into the HDR texture |
 
 ---
 
@@ -90,7 +93,7 @@ freeroam/
 │   ├── sky.vert.wgsl / sky.frag.wgsl
 │   ├── post.vert.wgsl / post.frag.wgsl
 │   ├── fxaa.wgsl / bloom.wgsl
-│   ├── water.vert.wgsl / water.frag.wgsl   # not connected yet
+│   ├── water.vert.wgsl / water.frag.wgsl   # water plane (transparent pass)
 │   └── common.wgsl / brdf.wgsl / lighting.wgsl  # shared helper code
 └── src/
     ├── main.rs                  # freeroam binary entry point
@@ -108,7 +111,7 @@ freeroam/
     │   ├── light.rs             # Directional / Point / Spot lights
     │   ├── sky.rs               # Sky helper types
     │   ├── terrain.rs           # TerrainRenderer, sun shadow map, heightmap sampler
-    │   ├── water.rs             # Water rendering (stub)
+    │   ├── water.rs             # WaterRenderer, radial WaterMesh, water textures
     │   ├── debug.rs             # Debug line / box / sphere types
     │   └── mod.rs
     ├── assets/                  # AssetManager, glTF loader, texture helpers
@@ -134,7 +137,8 @@ freeroam/
 ### 2. MSAA on the HDR scene target (`msaa_samples = 4`)
 - The geometry, terrain and sky passes render into one multisampled `Rgba16Float` target and a multisampled depth target
 - The swapchain is never multisampled: the sky pass (last scene pass) resolves the MSAA target into the single-sample HDR texture, and post-processing reads that
-- The PBR, wireframe, terrain and sky pipelines use the same sample count
+- The PBR, wireframe, terrain, sky and water pipelines use the same sample count
+- The resolve now runs at the end of the transparent pass (after water), which is the last scene pass
 - Set `msaa_samples = 1` to turn MSAA off
 
 ### 3. Forward PBR into an HDR target
@@ -143,8 +147,8 @@ freeroam/
 - Light math and tonemapping are separate: PBR writes linear HDR color, the post pass tonemaps
 
 ### 4. One sun shadow map
-- One `Depth32Float` texture, 2048 x 2048, one layer (no cascades)
-- Orthographic box: half extent 200, near 1, far 600, fitted around the camera ahead of the view
+- One `Depth32Float` texture, 4096 x 4096, one layer (no cascades)
+- Orthographic box: half extent 400, near 1, far 1000, fitted around the camera ahead of the view
 - Terrain and cubes share one light matrix and one depth map
 - Sampler: `LessEqual` comparison, linear filtering
 - 3x3 PCF with 0.75-texel offsets; bias values tuned at low sun angle
@@ -155,6 +159,13 @@ freeroam/
 2. Bloom extract: bright pixels to half-resolution target A
 3. Bloom blur: A to B (horizontal), B to A (vertical), twice
 4. Final pass: combine scene and bloom, tonemap (ACES), color grade, vignette and grain to the swapchain
+
+### Water
+- `WaterRenderer` in `src/graphics/water.rs` builds a radial plane mesh (4000 m radius, 200 rings, 128 sectors, dense near the origin)
+- Shader pair: `shaders/water.vert.wgsl` (four Gerstner waves, analytic normals) and `shaders/water.frag.wgsl` (detail normals, Fresnel, reflection, refraction, volume color, sun specular, foam, caustics, underwater fog)
+- Group 0: camera, light, global and water uniforms (the camera, light and global buffers are shared with `Renderer`); group 1: placeholder textures (flat normal maps, black foam and caustics, simple reflection sky gradient, deep refraction color) and two samplers
+- Drawn in the transparent pass after the sky: alpha blended, depth tested (LessEqual) against the scene, no depth write
+- World height: `WATER_LEVEL = 45.0` in `renderer.rs`. Low valleys around the test hill fill with water; the cubes (about y = 52 to 55) stay dry
 
 ### 6. Uniform buffer alignment
 - WGSL `array<f32, N>` has 4-byte stride unless it is a `vec4` array
@@ -209,11 +220,11 @@ cargo run --release --bin freeroam
 ## Known Issues / Limitations
 
 ### Rendering
-1. **Single sun shadow map** - one 400 m box fitted around the camera; terrain and objects outside it are lit
+1. **Single sun shadow map** - one 800 m box fitted around the camera; terrain and objects outside it are lit
 2. **Soft ground shadows** - the sun is low (about 28.5 degrees), so ground shadows are stretched and the PCF blur is wide in world space (about 0.2 m per shadow texel)
-3. **Transparent pass is empty** - water shaders exist, but the `water.rs` module is an old stub that does not match them yet
+3. **Water is a deep-body approximation** - no scene depth or sky sampling yet: foam, caustics and normals use placeholder textures, and `calculate_water_depth` returns a fixed deep depth so the whole surface reads as deep water
 4. **One cube material** - the six test cubes share one flat material setup, not a general material system
-5. **Unused config fields** - `cascade_count` (and some debug flags) are not used by the renderer
+5. **Unused config fields** - `shadow_map_size` (the terrain uses a fixed 4096 map) and some debug flags are not read by the renderer
 
 ### Gameplay and content
 6. **Physics not integrated** - stubs only
@@ -223,16 +234,17 @@ cargo run --release --bin freeroam
 10. **Audio** - mixer and spatial types only
 
 ### Code quality
-11. **Compiler warnings** - 50 warnings left: mostly never-read struct fields, unused methods, private-in-public types and ambiguous glob re-exports
+11. **Build warnings** - 0 warnings from the project code. 3 build warnings remain: 2 unused build dependencies (`naga`, `shaderc`) in the parent workspace manifest `D:\Claude Stuff\Cargo.toml`, and 1 future-incompatibility notice for the `noise` crate. The `cascade_count` field was removed
 
 ---
 
 ## Next Steps (Priority Order)
 
-### Phase 1: Core rendering
-1. **Water pass** - rewrite the `water.rs` stub to match `shaders/water.*.wgsl` (camera and water uniforms, water plane mesh), then draw it in the transparent pass
-2. **Better shadows** - cascades or a larger box for distant shadows
-3. **Clean remaining code warnings** - dead fields, unused methods, re-exports, and remove `cascade_count`
+### Phase 1: Core rendering (done)
+1. **MSAA resolve** - done: 4x MSAA resolved at the end of the transparent pass
+2. **Better shadows** - done: 4096 x 4096 map, 800 m box, same texel size, soft edge fade
+3. **Water pass** - done: `WaterRenderer` rewritten to match the water shaders and drawn in the transparent pass
+4. **Warning cleanup** - done: 0 code warnings, `cascade_count` removed
 
 ### Phase 2: Physics and gameplay
 5. **Integrate Rapier3D** - replace the physics stubs
@@ -265,8 +277,7 @@ GraphicsConfig {
     shader_hot_reload: true,
     enable_debug_markers: true,
     texture_anisotropy: 16,
-    shadow_map_size: 2048,
-    cascade_count: 4,                  // unused, kept from the old cascade plan
+    shadow_map_size: 4096,             // unused; terrain.rs uses 4096
     vsync: true,
 }
 ```
@@ -299,6 +310,7 @@ Before committing or pushing:
 - [ ] The white cube receives the yellow cube's shadow
 - [ ] No validation errors in wgpu output
 - [ ] Edges of the cubes are smooth (4x MSAA is active)
+- [ ] Blue water shows behind the test hill (water plane at height 45)
 
 ---
 
@@ -322,6 +334,6 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation cargo run --bin freeroam
 
 ## Summary
 
-The engine boots into the test scene and renders it with forward PBR into an HDR target, 4x MSAA resolved before FXAA, procedural terrain, one sun shadow map with a soft box edge, and the full post-processing chain. Cubes cast and receive shadows.
+The engine boots into the test scene and renders it with forward PBR into an HDR target, 4x MSAA resolved before FXAA, procedural terrain, one sun shadow map (4096 x 4096, 800 m box, soft edge), a water plane in the transparent pass, and the full post-processing chain. Cubes cast and receive shadows.
 
-The next rendering step is a real water pass, then physics integration with Rapier3D. The codebase compiles with 0 errors and 50 warnings.
+Phase 1 (core rendering) is complete. The next step is Phase 2: physics integration with Rapier3D. The codebase compiles with 0 errors and 0 project code warnings (3 build warnings come from the parent workspace manifest and the `noise` crate).

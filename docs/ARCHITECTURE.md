@@ -45,15 +45,16 @@ Each frame, `App` does these steps:
 3. **Shadow pass**: render terrain and object depth from the sun into one depth texture.
 4. **Geometry pass**: draw the test cube and the colored cubes with the PBR pipeline into the HDR target (`Rgba16Float`). With MSAA on (default 4x), this target is multisampled.
 5. **Terrain pass**: draw terrain tiles into the same HDR target with the terrain pipeline.
-6. **Sky pass**: full-screen sky triangle with depth test at the far plane. This is the last scene pass, so the multisampled target resolves into the single-sample HDR texture here.
-7. **Post-processing**:
+6. **Sky pass**: full-screen sky triangle with depth test at the far plane.
+7. **Transparent pass**: draw the water plane (alpha blended, depth tested, no depth write). This is the last scene pass, so the multisampled target resolves into the single-sample HDR texture here.
+8. **Post-processing**:
    - FXAA pass (resolved HDR texture to the FXAA target),
    - bloom extract and two blur pairs on half-resolution targets,
    - final pass: combine scene and bloom, tonemap, grade, vignette and grain to the swapchain.
 
-The deferred lighting pass and the transparent pass exist as empty functions for now.
+The deferred lighting pass is an empty function and is not used (the engine is forward only).
 
-MSAA: the PBR, wireframe, terrain and sky pipelines use `config.msaa_samples` (default 4). The depth target, HDR targets and pipelines all use the same sample count. When MSAA is on, the geometry, terrain and sky passes share one multisampled color and depth target. The resolve runs at the end of the sky pass.
+MSAA: the PBR, wireframe, terrain, sky and water pipelines use `config.msaa_samples` (default 4). The depth target, HDR targets and pipelines all use the same sample count. When MSAA is on, the geometry, terrain, sky and transparent passes share one multisampled color and depth target. The resolve runs at the end of the transparent pass.
 
 ## Bind groups
 
@@ -79,14 +80,15 @@ The object shadow pass uses a layout with the shared shadow uniform and the obje
 | `shaders/post.vert.wgsl`, `shaders/post.frag.wgsl` | Final tonemap and grade pass |
 | `shaders/fxaa.wgsl` | FXAA pass |
 | `shaders/bloom.wgsl` | Bloom extract and blur passes |
-| `shaders/water.vert.wgsl`, `shaders/water.frag.wgsl` | Water (not connected yet) |
+| `shaders/water.vert.wgsl`, `shaders/water.frag.wgsl` | Water plane in the transparent pass (Gerstner waves, Fresnel blend of reflection and refraction placeholders) |
 | `shaders/common.wgsl`, `shaders/brdf.wgsl`, `shaders/lighting.wgsl` | Shared helper code (reference copies) |
 
 Shaders are loaded with `include_str!`, so a rebuild picks up shader edits.
 
 ## Renderer ownership
 
-- `Renderer` owns the device, queue, surface, HDR and post targets, camera, light, the PBR pipelines, the cubes and the optional `TerrainRenderer`.
+- `Renderer` owns the device, queue, surface, HDR and post targets, camera, light, the PBR pipelines, the cubes, the optional `TerrainRenderer` and the `WaterRenderer`.
+- `WaterRenderer` owns the water pipeline, its radial plane mesh, uniform buffer, placeholder water textures and bind groups. It shares the camera, light and global uniform buffers with `Renderer`. Its group 0 is camera, light, global and water uniforms; group 1 is the water textures and two samplers. The water plane sits at world height 45 (`WATER_LEVEL` in `renderer.rs`).
 - `TerrainRenderer` owns terrain tiles, terrain pipelines and the sun shadow map resources (depth texture, sampler, shadow uniform buffer). The renderer builds its PBR shadow bind group and object shadow setup from these public fields.
 
 ## Configuration
@@ -97,7 +99,8 @@ Defaults:
 - window 1920x1080, resizable, cursor grabbed
 - DX12 backend on Windows, auto elsewhere
 - `msaa_samples = 4` (set to 1 to turn MSAA off)
-- shadow map 2048, sun intensity 3.0
+- shadow map 4096, sun intensity 3.0
+- no `cascade_count` field (the single sun shadow map has no cascades)
 - terrain tile size 256 m, 65x65 grid per tile, height scale 250
 
 The config is not written to disk yet.

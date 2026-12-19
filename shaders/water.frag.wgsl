@@ -147,12 +147,6 @@ fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
     );
 }
 
-// Perturb normal from normal map
-fn perturb_normal(normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>, normal_ts: vec3<f32>) -> vec3<f32> {
-    let tbn = mat3x3<f32>(tangent, bitangent, normal);
-    return normalize(tbn * normal_ts);
-}
-
 // Calculate mip level for texture sampling
 fn calc_mip_level(uv: vec2<f32>, texture_size: vec2<f32>) -> f32 {
     let dx = dpdx(uv) * texture_size;
@@ -206,6 +200,24 @@ var<uniform> light: LightUniform;
 @group(0) @binding(2)
 var<uniform> global: GlobalUniform;
 
+struct WaterUniform {
+    view_proj: mat4x4<f32>,
+    view: mat4x4<f32>,
+    camera_pos: vec3<f32>,
+    time: f32,
+    water_level: f32,
+    wave_amplitude: f32,
+    wave_frequency: f32,
+    wave_speed: f32,
+    water_color_shallow: vec3<f32>,
+    water_color_deep: vec3<f32>,
+    fresnel_power: f32,
+    fresnel_scale: f32,
+    refractive_index: f32,
+    depth_scale: f32,
+    _padding: vec2<f32>,
+}
+
 @group(0) @binding(3)
 var<uniform> water: WaterUniform;
 
@@ -231,10 +243,10 @@ var refraction_texture: texture_2d<f32>;
 var depth_texture: texture_2d<f32>;
 
 @group(1) @binding(7)
-var linear_sampler_: sampler;
+var linear_sampler: sampler;
 
 @group(1) @binding(8)
-var repeat_sampler_: sampler;
+var repeat_sampler: sampler;
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
@@ -261,8 +273,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
     // Fresnel term
     let n_dot_v = max(dot(final_normal, view_dir), 0.0);
-    let fresnel = pow(1.0 - n_dot_v, water.fresnel_power) * water.fresnel_scale;
-    let fresnel = saturate(fresnel);
+    let fresnel = saturate(pow(1.0 - n_dot_v, water.fresnel_power) * water.fresnel_scale);
 
     // Water color based on depth
     let depth = calculate_water_depth(world_pos, input.depth);
@@ -310,13 +321,11 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         color = mix(color, underwater_fog, fog_factor);
     }
 
-    // Tonemap
-    let tone_mapped = aces_tonemap(color);
-
     // Alpha (for transparency sorting)
     let alpha = 1.0 - fresnel * 0.3;
 
-    return vec4<f32>(sqrt(tone_mapped), alpha);
+    // Output linear HDR; tonemapping and gamma are done in the post pass
+    return vec4<f32>(color, alpha);
 }
 
 fn perturb_normal(base_normal: vec3<f32>, detail_normal: vec3<f32>) -> vec3<f32> {
@@ -326,10 +335,10 @@ fn perturb_normal(base_normal: vec3<f32>, detail_normal: vec3<f32>) -> vec3<f32>
 }
 
 fn calculate_water_depth(world_pos: vec3<f32>, screen_depth: f32) -> f32 {
-    // In a real implementation, would sample depth texture
-    // and reconstruct world position to calculate depth
-    // For now, return a simple depth based on Y position
-    return max(water.water_level - world_pos.y, 0.0);
+    // No scene depth texture is sampled yet, so treat the water as a deep body.
+    // Using the water surface height here would give depth 0 and add white shore foam
+    // over the whole surface.
+    return max(water.depth_scale, 0.0);
 }
 
 fn calc_reflection_uv(reflect_dir: vec3<f32>) -> vec2<f32> {

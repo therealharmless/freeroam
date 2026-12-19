@@ -258,7 +258,7 @@ var shadow_map: texture_depth_2d;
 @group(2) @binding(2)
 var shadow_sampler_: sampler_comparison;
 
-const SHADOW_MAP_SIZE: f32 = 2048.0;
+const SHADOW_MAP_SIZE: f32 = 4096.0;
 const SHADOW_DEPTH_BIAS: f32 = 0.001;
 const SHADOW_NORMAL_BIAS: f32 = 0.3;
 

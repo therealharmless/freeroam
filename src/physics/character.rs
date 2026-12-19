@@ -79,6 +79,7 @@ pub struct CharacterInput {
 }
 
 /// Character controller (stubbed)
+#[allow(dead_code)]
 pub struct CharacterController {
     config: CharacterConfig,
     body_id: BodyID,
@@ -313,12 +314,14 @@ impl CharacterController {
 }
 
 /// Ragdoll system for character physics (stubbed)
+#[allow(dead_code)]
 pub struct Ragdoll {
     body_parts: Vec<RagdollBodyPart>,
     root_body: BodyID,
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct RagdollBodyPart {
     body_id: BodyID,
     name: String,
