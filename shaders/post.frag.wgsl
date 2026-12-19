@@ -1,0 +1,73 @@
+// Post-Processing Fragment Shader
+// Final pass: combines the FXAA-smoothed scene with bloom, then applies ACES
+// tonemapping, vignette and film grain. Output is linear; the sRGB swapchain
+// target encodes it to sRGB in hardware.
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+struct GlobalUniform {
+    time: f32,
+    delta_time: f32,
+    resolution: vec2<f32>,
+    _padding: vec2<f32>,
+    frame_index: u32,
+    _padding2: vec3<f32>,
+}
+
+@group(0) @binding(0)
+var<uniform> global: GlobalUniform;
+
+@group(1) @binding(0)
+var scene_texture: texture_2d<f32>;
+
+@group(1) @binding(1)
+var bloom_texture: texture_2d<f32>;
+
+@group(1) @binding(2)
+var linear_sampler_: sampler;
+
+// ACES tone mapping
+fn aces_tonemap(color: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((color * (a * color + b)) / (color * (c * color + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Slight darkening toward the screen corners
+fn vignette(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let dist = distance(uv, vec2<f32>(0.5)) * 1.4;
+    return color * mix(0.85, 1.0, smoothstep(0.9, 0.4, dist));
+}
+
+fn hash(x: vec2<f32>) -> f32 {
+    return fract(sin(dot(x, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
+fn film_grain(color: vec3<f32>, uv: vec2<f32>, frame: u32) -> vec3<f32> {
+    let grain_amount = 0.006;
+    let noise = hash(uv * 100.0 + vec2<f32>(f32(frame % 60) * 10.0));
+    return color + (noise - 0.5) * 2.0 * grain_amount;
+}
+
+@fragment
+fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let uv = input.uv;
+
+    let scene_color = textureSample(scene_texture, linear_sampler_, uv).rgb;
+    let bloom = textureSample(bloom_texture, linear_sampler_, uv).rgb;
+
+    // Combine scene + bloom (linear HDR); the scene is already FXAA-smoothed
+    var color = scene_color + bloom * 0.8;
+
+    color = aces_tonemap(color);
+    color = vignette(color, uv);
+    color = film_grain(color, uv, global.frame_index);
+
+    return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+}

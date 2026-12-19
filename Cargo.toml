@@ -1,0 +1,235 @@
+[package]
+name = "freeroam"
+version = "0.1.0"
+edition = "2021"
+description = "FreeRoam - a GTA-inspired open-world game engine in Rust"
+authors = ["Developer"]
+license = "MIT"
+repository = "https://github.com/therealharmless/freeroam"
+keywords = ["game", "engine", "open-world", "graphics", "rust"]
+categories = ["game-engines", "graphics", "simulation"]
+
+[profile.dev]
+opt-level = 1
+debug = true
+overflow-checks = true
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.benchmark]
+inherits = "release"
+debug = true
+
+# ============================================================================
+# DEPENDENCIES
+# ============================================================================
+
+[dependencies]
+# --- Windowing & Input ---
+winit = { version = "0.30", features = ["rwh_06"] }
+raw-window-handle = "0.6"
+
+# --- Rendering (wgpu - WebGPU abstraction over Vulkan/Metal/DX12) ---
+wgpu = { version = "23", features = ["wgsl"] }
+wgpu-types = "23"
+naga = "30"  # Shader validation/compilation
+naga_oil = { version = "0.16" }
+
+# --- Math ---
+glam = { version = "0.29", features = ["serde", "bytemuck", "mint", "scalar-math"] }
+bytemuck = { version = "1.16", features = ["derive"] }
+
+# --- ECS (Entity Component System) ---
+bevy_ecs = { version = "0.16", default-features = false, features = [] }
+# Alternative: legion = "0.5"
+
+# --- Asset Loading ---
+gltf = { version = "1.4", features = ["KHR_lights_punctual", "KHR_materials_pbrSpecularGlossiness", "KHR_materials_unlit", "KHR_texture_transform"] }
+image = { version = "0.25", features = ["png", "jpeg", "hdr", "exr", "dds", "bmp", "tiff", "webp", "gif", "ico", "pnm", "tga", "qoi", "avif"] }
+imageproc = "0.24"
+byteorder = "1.5"
+
+# --- Audio ---
+kira = { version = "0.12.6", optional = true }
+symphonia = { version = "0.5", features = ["vorbis", "mp3", "flac", "wav", "aac", "isomp4"] }
+rubato = "0.16"  # Resampling
+
+# --- Physics ---
+# jolt-physics = { version = "0.1.5", optional = true }  # Requires CMake
+# Alternative: rapier3d = { version = "0.28", features = ["simd", "deterministic", "serde"] }
+
+# --- Navigation / AI ---
+# recastnavigation = { version = "0.2", features = ["detour"] }  # Not on crates.io yet
+# Custom behavior tree implementation
+
+# --- Serialization ---
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ron = "0.8"  # Rust Object Notation for config
+bincode = { version = "1.3" }
+
+# --- Logging & Profiling ---
+tracing = { version = "0.1", features = ["std"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json", "registry"] }
+tracing-error = "0.2"
+puffin = { version = "0.3", optional = true }
+puffin_http = { version = "0.3", optional = true }
+
+# --- UI (Debug/Tools) ---
+egui = { version = "0.30", features = ["default"] }
+egui-wgpu = { version = "0.30", features = [] }
+egui-winit = { version = "0.30", features = [] }
+
+# --- Async Runtime ---
+tokio = { version = "1.40", features = ["full"] }
+futures = "0.3"
+crossbeam = "0.8"
+
+# --- File System / Hot Reload ---
+notify = { version = "6.1" }
+walkdir = "2.5"
+
+# --- Random ---
+rand = { version = "0.8", features = ["small_rng", "std"] }
+rand_chacha = { version = "0.3", features = ["std"] }
+noise = "0.7"  # Perlin/simplex noise for terrain
+num_cpus = "1.16"
+dirs = "5.0"
+
+# --- Platform Specific ---
+#[cfg(target_os = "windows")]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Direct3D12",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_Media_Audio",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Gaming",
+    "Win32_System_Com",
+] }
+
+#[cfg(target_os = "linux")]
+libc = "0.2"
+#[cfg(target_os = "linux")]
+wayland-client = { version = "0.31", optional = true }
+#[cfg(target_os = "linux")]
+wayland-protocols = { version = "0.31", optional = true }
+
+#[cfg(target_os = "macos")]
+metal = { version = "0.27", optional = true }
+#[cfg(target_os = "macos")]
+core-graphics = { version = "0.23", optional = true }
+#[cfg(target_os = "macos")]
+core-foundation = { version = "0.9", optional = true }
+#[cfg(target_os = "macos")]
+objc = { version = "0.2", optional = true }
+#[cfg(target_os = "macos")]
+objc2 = { version = "0.5", optional = true }
+#[cfg(target_os = "macos")]
+objc2-metal = { version = "0.3", optional = true }
+
+# --- Utilities ---
+anyhow = "1.0"
+thiserror = "1.0"
+bitflags = "2.6"
+slotmap = "1.0"
+generational-arena = "0.2.9"
+ahash = "0.8"
+smallvec = "1.13"
+arrayvec = "0.7"
+parking_lot = "0.12"
+once_cell = "1.19"
+lazy_static = "1.4"
+dashmap = "6.1"
+
+# --- Scripting (optional, for later) ---
+# mlua = { version = "0.9", features = ["lua54", "vendored", "send", "async", "serde"] }
+# rhai = { version = "1.10", features = ["serde", "no-std"] }
+
+# ============================================================================
+# DEV DEPENDENCIES
+# ============================================================================
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+proptest = "1.4"
+mockall = "0.12"
+pretty_assertions = "1.4"
+test-log = "0.2"
+tempfile = "3.10"
+
+# ============================================================================
+# FEATURES
+# ============================================================================
+
+[features]
+default = [
+    "renderer",
+    "audio",
+    "physics",
+    "ai",
+    "editor",
+]
+
+renderer = []
+
+audio = [
+    "kira",
+    "symphonia/vorbis",
+    "symphonia/mp3",
+    "symphonia/flac",
+    "symphonia/wav",
+]
+
+physics = []
+
+ai = [
+    # "recastnavigation/detour",  # Not available on crates.io
+]
+
+editor = [
+    "puffin_http",
+]
+
+headless = [
+    # For CI/testing without display
+]
+
+profiling = [
+    "puffin",
+    "puffin_http",
+    "tracing-subscriber/fmt",
+]
+
+xinput = [
+    "windows/Win32_Gaming",
+]
+
+# ============================================================================
+# BUILD
+# ============================================================================
+
+[build-dependencies]
+# For shader compilation at build time
+naga = { version = "30", features = ["wgsl-out", "spv-out"] }
+shaderc = { version = "0.10", optional = true }  # For GLSL -> SPIR-V
+
+[package.metadata.release]
+sign = true
+tag-prefix = "v"
+
+[package.metadata.cargo-all-features]
+exclude = ["headless"]
+
+[[bin]]
+name = "minimal_demo"
+path = "src/minimal_main.rs"
