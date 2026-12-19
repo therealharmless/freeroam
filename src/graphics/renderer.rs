@@ -99,6 +99,8 @@ pub struct Renderer {
     colored_cubes: Vec<ColoredCube>,
     // Orange box that marks the player position
     player_marker: Option<PlayerMarker>,
+    // Blue box that marks the player's car
+    vehicle_marker: Option<PlayerMarker>,
 
     // Terrain
     terrain: Option<crate::graphics::terrain::TerrainRenderer>,
@@ -367,8 +369,9 @@ impl Renderer {
         // Create colored cubes, each resting on the rendered terrain surface
         let colored_cubes = Self::create_colored_cubes(&device, &queue, &pipeline_manager, terrain_ref)?;
 
-        // Movable player marker (shown when the game spawns a player)
-        let player_marker = Some(Self::create_player_marker(&device, &queue, &pipeline_manager, terrain_ref)?);
+        // Movable markers: orange for the player, blue for the player's car
+        let player_marker = Some(Self::create_marker(&device, &queue, &pipeline_manager, terrain_ref, [1.0, 0.45, 0.05])?);
+        let vehicle_marker = Some(Self::create_marker(&device, &queue, &pipeline_manager, terrain_ref, [0.1, 0.35, 0.9])?);
 
         // Objects write depth into the same sun shadow map as the terrain
         let object_shadow_pipeline = Self::create_object_shadow_pipeline(&device, &terrain_ref.object_shadow_layout);
@@ -431,6 +434,7 @@ impl Renderer {
             _test_model_buffer: test_model_buffer,
             colored_cubes,
             player_marker,
+            vehicle_marker,
             terrain,
             water,
             wireframe: false,
@@ -929,12 +933,13 @@ impl Renderer {
         Ok(cubes)
     }
 
-    /// Create the movable player marker: a small orange box with its own model buffer
-    fn create_player_marker(
+    /// Create a movable marker box with its own model buffer
+    fn create_marker(
         device: &Arc<Device>,
         queue: &Queue,
         pipeline_manager: &PipelineManager,
         terrain: &crate::graphics::terrain::TerrainRenderer,
+        color: [f32; 3],
     ) -> Result<PlayerMarker> {
         use wgpu::util::DeviceExt;
 
@@ -983,7 +988,7 @@ impl Renderer {
             contents: bytemuck::cast_slice(&glam::Mat4::IDENTITY.to_cols_array_2d()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let material_bind_group = Self::create_colored_material_bind_group(device, queue, pipeline_manager, [1.0, 0.45, 0.05], &model_buffer)?;
+        let material_bind_group = Self::create_colored_material_bind_group(device, queue, pipeline_manager, color, &model_buffer)?;
         let shadow_bind_group = Self::create_object_shadow_bind_group(device, &terrain.object_shadow_layout, &terrain.shadow_uniform_buffer, &model_buffer);
 
         Ok(PlayerMarker {
@@ -1001,6 +1006,14 @@ impl Renderer {
         let Some(marker) = &self.player_marker else { return };
         // Box is 0.7 x 1.8 x 0.7 m (the character capsule is about 1.8 m tall)
         let model = glam::Mat4::from_translation(center) * glam::Mat4::from_scale(glam::Vec3::new(0.35, 0.9, 0.35));
+        self.queue.write_buffer(&marker.model_buffer, 0, bytemuck::bytes_of(&model.to_cols_array_2d()));
+    }
+
+    /// Move and turn the car marker: `center` is the chassis center, `rotation` the car rotation
+    pub fn set_vehicle_marker(&mut self, center: glam::Vec3, rotation: glam::Quat) {
+        let Some(marker) = &self.vehicle_marker else { return };
+        // Car box is 2.4 x 1.0 x 4.0 m, same size as the chassis collider
+        let model = glam::Mat4::from_rotation_translation(rotation, center) * glam::Mat4::from_scale(glam::Vec3::new(1.2, 0.5, 2.0));
         self.queue.write_buffer(&marker.model_buffer, 0, bytemuck::bytes_of(&model.to_cols_array_2d()));
     }
 
@@ -1236,6 +1249,7 @@ impl Renderer {
             let test_shadow_bind_group = &self.test_shadow_bind_group;
             let colored_cubes = &self.colored_cubes;
             let player_marker = &self.player_marker;
+            let vehicle_marker = &self.vehicle_marker;
             terrain.render_shadow(encoder, |pass| {
                 pass.set_pipeline(pipeline);
 
@@ -1253,8 +1267,8 @@ impl Renderer {
                     pass.draw_indexed(0..cube.index_count, 0, 0..1);
                 }
 
-                // Player marker
-                if let Some(marker) = player_marker {
+                // Player and car markers
+                for marker in [player_marker, vehicle_marker].into_iter().flatten() {
                     pass.set_bind_group(0, &marker.shadow_bind_group, &[]);
                     pass.set_vertex_buffer(0, marker.vertex_buffer.slice(..));
                     pass.set_index_buffer(marker.index_buffer.slice(..), IndexFormat::Uint32);
@@ -1317,8 +1331,8 @@ impl Renderer {
             render_pass.draw_indexed(0..cube.index_count, 0, 0..1);
         }
 
-        // Draw player marker
-        if let Some(marker) = &self.player_marker {
+        // Draw player and car markers
+        for marker in [&self.player_marker, &self.vehicle_marker].into_iter().flatten() {
             render_pass.set_vertex_buffer(0, marker.vertex_buffer.slice(..));
             render_pass.set_index_buffer(marker.index_buffer.slice(..), IndexFormat::Uint32);
             render_pass.set_bind_group(3, &marker.material_bind_group, &[]);

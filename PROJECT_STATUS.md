@@ -253,7 +253,7 @@ cargo run --release --bin freeroam
 5. **Integrate Rapier3D** - done: `PhysicsWorld` uses Rapier3D 0.36, terrain heightfield collider, fixed step in `App::fixed_update`
 6. **Vehicle physics** - done: arcade driving on a dynamic chassis with 4 raycast suspension wheels (`src/physics/vehicle.rs`)
 7. **Character controller** - done: Rapier kinematic character controller (`src/physics/character.rs`)
-8. **Player integration** - on-foot done: `Player` spawns on the terrain, WASD + mouse + Space/Shift/C drive the character, a third-person camera follows it, and an orange marker box shows the player position. Open: vehicle enter/exit in the running game
+8. **Player integration** - done on foot and in a car: `Player` spawns on the terrain, WASD + mouse + Space/Shift/C drive the character, a third-person camera follows it, and an orange marker box shows the player position. A parked blue car box sits near the spawn point; press F next to it to get in and drive (W/S throttle and brake, A/D steer), press F again to step out on the left side
 
 ### Phase 3: World and AI
 9. **World streaming** - started: `WorldMap` (`src/world/map.rs`) loads and unloads height/water chunks around the camera; terrain tile meshing and physics colliders are not streamed yet

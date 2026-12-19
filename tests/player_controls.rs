@@ -1,4 +1,4 @@
-//! Player control checks: forward, backward, strafe, sprint, crouch, jump and camera look.
+//! Player control checks: forward, backward, strafe, sprint, crouch, jump, camera look and car entry.
 
 use freeroam::gameplay::player::{Player, PlayerInput};
 use freeroam::graphics::camera::Vec2;
@@ -124,6 +124,66 @@ fn cannot_jump_while_crouching() {
     let p = player.position();
     assert!((p.y - start.y).abs() < 0.1, "crouch-jump should not lift the player: start {:.2} end {:.2}", start.y, p.y);
     assert_eq!(player.character_state(), freeroam::physics::character::CharacterState::Crouching);
+}
+
+#[test]
+fn enter_car_drive_and_exit() {
+    let (mut world, mut player) = spawn();
+    let car_pos = Vec3::new(3.0, 0.7, 0.0);
+    player.spawn_vehicle(&mut world, car_pos, Quat::IDENTITY).unwrap();
+
+    let idle = PlayerInput::default();
+    for _ in 0..90 {
+        player.update(&mut world, DT, &idle);
+        world.step(DT, 1);
+    }
+    // The car settles on its suspension near the spawn height
+    let car = player.vehicle_state(&world).unwrap();
+    assert!(car.is_grounded && car.position.y > 0.4 && car.position.y < 0.9, "parked car should rest on its wheels, y={}", car.position.y);
+
+    // Too far away: F does nothing
+    player.teleport(&mut world, Vec3::new(-20.0, 0.3, 0.0));
+    let enter = PlayerInput { enter_vehicle: true, ..Default::default() };
+    player.update(&mut world, DT, &enter);
+    world.step(DT, 1);
+    assert!(!player.is_in_vehicle(), "cannot enter the car from far away");
+
+    // Walk up next to the car, then press F
+    player.teleport(&mut world, Vec3::new(1.5, 0.3, 0.0));
+    for _ in 0..30 {
+        player.update(&mut world, DT, &idle);
+        world.step(DT, 1);
+    }
+    player.update(&mut world, DT, &enter);
+    world.step(DT, 1);
+    assert!(player.is_in_vehicle(), "F next to the car should enter it");
+
+    // Drive forward: the car moves along +Z
+    let start = player.vehicle_state(&world).unwrap().position;
+    let drive = PlayerInput { move_direction: Vec3::new(0.0, 0.0, 1.0), ..Default::default() };
+    for _ in 0..150 {
+        player.update(&mut world, DT, &drive);
+        world.step(DT, 1);
+    }
+    let driven = player.vehicle_state(&world).unwrap();
+    assert!(driven.position.z - start.z > 4.0, "car should drive forward, moved {:.2} m", driven.position.z - start.z);
+    // The player position is copied before the physics step, so it trails by at most one frame of motion
+    assert!(player.position().distance(driven.position) < 0.6, "player follows the car while driving, gap {:.2} m", player.position().distance(driven.position));
+
+    // Press F again to leave the car next to it
+    let car_before = driven.position;
+    player.update(&mut world, DT, &enter);
+    world.step(DT, 1);
+    assert!(!player.is_in_vehicle(), "F while driving should exit the car");
+    let feet = player.position();
+    let horizontal = Vec3::new(feet.x - car_before.x, 0.0, feet.z - car_before.z).length();
+    assert!(horizontal > 1.5 && horizontal < 4.0, "player should step out beside the car, distance {horizontal:.2} m");
+    for _ in 0..60 {
+        player.update(&mut world, DT, &idle);
+        world.step(DT, 1);
+    }
+    assert!(player.is_on_ground(), "player should be back on foot on the ground");
+    assert!(player.vehicle_state(&world).is_some(), "the car stays in the world after exit");
 }
 
 #[test]

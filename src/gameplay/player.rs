@@ -1,11 +1,12 @@
 //! Player controller and gameplay
 
 use crate::physics::character::{CharacterController, CharacterConfig, CharacterInput, CharacterState};
-use crate::physics::vehicle::{VehiclePhysics, VehicleInput, VehicleConfig};
+use crate::physics::vehicle::{VehiclePhysics, VehicleInput, VehicleConfig, VehicleState};
 use crate::physics::world::PhysicsWorld;
 use crate::graphics::camera::{Camera, CameraController, CameraInput};
 use glam::{Vec3, Quat};
 use anyhow::Result;
+use tracing::info;
 
 /// Player controller managing on-foot and vehicle states
 #[allow(dead_code)]
@@ -137,10 +138,33 @@ impl Player {
             self.update_in_vehicle(physics_world, dt, input);
         } else {
             self.update_on_foot(physics_world, dt, input);
+            // A parked car still needs gravity, suspension and brakes
+            if let Some(vehicle) = &mut self.current_vehicle {
+                vehicle.update(physics_world, dt, VehicleInput::default());
+            }
         }
 
         // Update camera
         self.update_camera(physics_world, dt, input);
+    }
+
+    /// Spawn the player's car at `position` (chassis center) with `rotation`.
+    pub fn spawn_vehicle(&mut self, physics_world: &mut PhysicsWorld, position: Vec3, rotation: Quat) -> Result<()> {
+        let vehicle = VehiclePhysics::new(physics_world, VehicleConfig::default(), position, rotation)?;
+        info!("Spawned vehicle at {:?}", position);
+        self.current_vehicle = Some(vehicle);
+        Ok(())
+    }
+
+    /// State of the car in the world, for rendering the car marker
+    pub fn vehicle_state(&self, physics_world: &PhysicsWorld) -> Option<VehicleState> {
+        self.current_vehicle.as_ref().map(|v| v.get_state(physics_world))
+    }
+
+    /// Move the character to `position` (feet), e.g. a spawn or respawn point
+    pub fn teleport(&mut self, physics_world: &mut PhysicsWorld, position: Vec3) {
+        self.character.set_position(physics_world, position);
+        self.position = position;
     }
 
     fn update_on_foot(&mut self, physics_world: &mut PhysicsWorld, dt: f32, input: &PlayerInput) {
@@ -183,44 +207,40 @@ impl Player {
     }
 
     fn try_enter_vehicle(&mut self, physics_world: &mut PhysicsWorld) {
-        // Raycast to find nearby vehicle
-        let forward = self.camera.forward();
-        let origin = self.camera.position;
-
-        if let Some(_result) = physics_world.raycast(origin, forward, 3.0, None) {
-            // Check if it's a vehicle body
-            // In a real implementation, we'd check the body's user data
-            // For now, just create a new vehicle
-            let vehicle_config = VehicleConfig::default();
-            if let Ok(vehicle) = VehiclePhysics::new(
-                physics_world,
-                vehicle_config,
-                self.position + Vec3::Y * 1.0,
-                self.rotation,
-            ) {
-                self.current_vehicle = Some(vehicle);
-                self.is_in_vehicle = true;
-                self.vehicle_entry_cooldown = 1.0;
-
-                // Disable character physics
-                self.character.enable_ragdoll(physics_world);
-            }
+        // Enter the car when the character stands next to it
+        let Some(vehicle) = &self.current_vehicle else { return };
+        let state = vehicle.get_state(physics_world);
+        let delta = state.position - self.position;
+        let horizontal = Vec3::new(delta.x, 0.0, delta.z).length();
+        if horizontal > 4.5 || delta.y.abs() > 3.5 {
+            return;
         }
+        self.is_in_vehicle = true;
+        self.vehicle_entry_cooldown = 0.5;
+
+        // Disable character physics while driving
+        self.character.enable_ragdoll(physics_world);
+        info!("Entered vehicle (distance {:.1} m)", horizontal);
     }
 
     fn exit_vehicle(&mut self, physics_world: &mut PhysicsWorld) {
-        if let Some(vehicle) = self.current_vehicle.take() {
+        if let Some(vehicle) = &self.current_vehicle {
             let vehicle_state = vehicle.get_state(physics_world);
 
-            // Remove vehicle from physics
-            physics_world.remove_body(vehicle.vehicle_id());
-
-            // Re-enable character at vehicle position
-            self.character.set_position(physics_world, vehicle_state.position + Vec3::Y * 1.0);
+            // Step out on the left side of the car; the car stays in the world
+            let left = vehicle_state.rotation * Vec3::new(-2.4, 0.0, 0.0);
+            let feet = Vec3::new(
+                vehicle_state.position.x + left.x,
+                vehicle_state.position.y - 0.4,
+                vehicle_state.position.z + left.z,
+            );
+            self.character.set_position(physics_world, feet);
             self.character.disable_ragdoll(physics_world);
+            self.position = feet;
 
             self.is_in_vehicle = false;
-            self.vehicle_exit_cooldown = 1.0;
+            self.vehicle_exit_cooldown = 0.5;
+            info!("Exited vehicle at {:?}", feet);
         }
     }
 

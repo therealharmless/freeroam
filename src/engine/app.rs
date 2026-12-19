@@ -3,7 +3,7 @@
 use crate::engine::{Config, Time};
 use crate::graphics::{Renderer, camera::{CameraInput, Vec2}};
 use crate::gameplay::player::{Player, PlayerInput};
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use crate::ui::debug_overlay::DebugOverlay;
 use crate::assets::AssetManager;
 use crate::graphics::terrain::{HeightmapSampler, TerrainConfig};
@@ -43,6 +43,7 @@ pub struct App {
     player: Option<Player>,
     camera_input: CameraInput,
     jump_was_down: bool,
+    enter_vehicle_request: bool,
     trace_timer: f32,
     #[allow(dead_code)]
     last_mouse_position: Option<winit::dpi::PhysicalPosition<f64>>,
@@ -72,6 +73,7 @@ impl App {
             player: None,
             camera_input: CameraInput::default(),
             jump_was_down: false,
+            enter_vehicle_request: false,
             trace_timer: 0.0,
             last_mouse_position: None,
             cursor_captured: false,
@@ -197,6 +199,16 @@ impl App {
         renderer.set_player_marker(player.position() + Vec3::Y * 0.9);
         info!("Player spawned at {:?} (terrain height {:.2})", spawn, world_map.height_at(spawn_x, spawn_z));
 
+        // Park a car a few meters to the right of the spawn point; press F next to it to get in
+        let car_x = spawn_x + 7.0;
+        let car_z = spawn_z;
+        let car_pos = Vec3::new(car_x, world_map.height_at(car_x, car_z) + 1.2, car_z);
+        player.spawn_vehicle(&mut physics_world, car_pos, Quat::IDENTITY)?;
+        if let Some(state) = player.vehicle_state(&physics_world) {
+            renderer.set_vehicle_marker(state.position, state.rotation);
+        }
+        info!("Vehicle parked at {:?} (terrain height {:.2}); press F near it to enter", car_pos, world_map.height_at(car_x, car_z));
+
         let initial_focus = renderer.camera.position;
         let initial_update = world_map.update(initial_focus);
         info!("World map ready: {} chunks loaded near {:?} (water level {})", initial_update.loaded.len(), initial_focus, WATER_LEVEL);
@@ -250,6 +262,7 @@ impl App {
             jump: space && !self.jump_was_down,
             crouch: self.camera_input.down,
             sprint: self.camera_input.sprint,
+            enter_vehicle: self.enter_vehicle_request,
             ..Default::default()
         };
         self.jump_was_down = space;
@@ -259,6 +272,7 @@ impl App {
             player.update(physics, dt, &input);
             physics.step(dt, 1);
         }
+        self.enter_vehicle_request = false;
         Ok(())
     }
 
@@ -279,6 +293,11 @@ impl App {
                 renderer.camera.rotation = player.camera().rotation;
                 renderer.camera.set_fov(player.camera().fov.to_degrees());
                 renderer.set_player_marker(player.position() + Vec3::Y * 0.9);
+                if let Some(physics) = &self.physics_world {
+                    if let Some(vehicle) = player.vehicle_state(physics) {
+                        renderer.set_vehicle_marker(vehicle.position, vehicle.rotation);
+                    }
+                }
             }
         }
         // Mouse motion is relative per frame; reset it after use
@@ -295,9 +314,9 @@ impl App {
                     let c = player.camera();
                     info!(
                         target: "trace",
-                        "pos=({:.2},{:.2},{:.2}) ground={} state={:?} yaw={:.1} pitch={:.1} cursor={} keys=W{}A{}S{}D{} Sp{} Sh{} C{}",
+                        "pos=({:.2},{:.2},{:.2}) ground={} state={:?} yaw={:.1} pitch={:.1} cursor={} veh={} keys=W{}A{}S{}D{} Sp{} Sh{} C{}",
                         p.x, p.y, p.z, player.is_on_ground(), player.character_state(),
-                        c.rotation.x.to_degrees(), c.rotation.y.to_degrees(), self.cursor_captured,
+                        c.rotation.x.to_degrees(), c.rotation.y.to_degrees(), self.cursor_captured, player.is_in_vehicle() as u8,
                         self.camera_input.forward as u8, self.camera_input.left as u8, self.camera_input.backward as u8,
                         self.camera_input.right as u8, self.camera_input.up as u8, self.camera_input.sprint as u8, self.camera_input.down as u8,
                     );
@@ -461,6 +480,7 @@ impl App {
         self.camera_input.right_mouse_down = false;
         self.camera_input.mouse_delta = Vec2::ZERO;
         self.jump_was_down = false;
+        self.enter_vehicle_request = false;
     }
 
     /// Update a movement flag for a key. Returns true when the key is a movement key.
@@ -488,6 +508,11 @@ impl App {
             if code == KeyCode::Escape && pressed && !event.repeat {
                 // Release the mouse so the user can use the UI; press again to recapture
                 self.set_cursor_captured(!self.cursor_captured);
+                return;
+            }
+            if code == KeyCode::KeyF && pressed && !event.repeat {
+                // Enter or leave the car (next to the car when on foot)
+                self.enter_vehicle_request = true;
                 return;
             }
             if self.set_movement_key(code, pressed) {
