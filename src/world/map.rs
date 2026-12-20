@@ -6,6 +6,7 @@
 //! camera or player) and unloads the rest.
 
 use crate::graphics::terrain::HeightmapSampler;
+use crate::world::map_layout::RegionLayout;
 use crate::world::streaming::ChunkCoord;
 use glam::Vec3;
 use std::collections::HashMap;
@@ -72,6 +73,7 @@ impl MapUpdate {
 /// Streams generated map chunks around a focus position.
 pub struct WorldMap {
     sampler: HeightmapSampler,
+    layout: RegionLayout,
     chunk_size: f32,
     resolution: u32,
     load_radius: i32,
@@ -84,8 +86,11 @@ impl WorldMap {
     /// Create a map that streams chunks of `chunk_size` meters with `resolution` vertices
     /// per edge, `load_radius` chunks around the focus, and the given water level.
     pub fn new(tile_size: f32, height_scale: f32, chunk_size: f32, resolution: u32, load_radius: i32, water_level: f32) -> Self {
+        let sampler = HeightmapSampler::new(tile_size, height_scale);
+        let layout = RegionLayout::new(&sampler);
         Self {
-            sampler: HeightmapSampler::new(tile_size, height_scale),
+            sampler,
+            layout,
             chunk_size,
             resolution: resolution.max(2),
             load_radius: load_radius.max(0),
@@ -93,6 +98,11 @@ impl WorldMap {
             chunks: HashMap::new(),
             center: None,
         }
+    }
+
+    /// Hand-modelled region layout (roads, junctions and signs) for this terrain.
+    pub fn layout(&self) -> &RegionLayout {
+        &self.layout
     }
 
     /// Terrain height at any world point (continuous heightmap sample)
