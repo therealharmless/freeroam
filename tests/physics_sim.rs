@@ -149,6 +149,129 @@ fn character_stays_still_on_walkable_slope() {
 }
 
 #[test]
+fn character_walks_up_and_down_walkable_slope_and_stops() {
+    let config = CharacterConfig::default();
+    let angle = 30.0_f32.to_radians();
+    assert!(angle < config.max_slope_angle, "test slope must be walkable");
+
+    // Tilt the top face through the origin: +X is downhill, -X is uphill
+    let rotation = Quat::from_rotation_z(-angle);
+    let normal = rotation * Vec3::Y;
+    let thickness = 1.0_f32;
+    let mut world = PhysicsWorld::new(PhysicsConfig::default()).unwrap();
+    world.create_static_body(
+        Shape::r#box(Vec3::new(50.0, thickness, 50.0)),
+        -normal * thickness,
+        rotation,
+        PhysicsLayer::Static,
+    );
+    let mut character = CharacterController::new(
+        &mut world,
+        config,
+        Vec3::new(0.0, 1.0, 0.0),
+        Quat::IDENTITY,
+    )
+    .unwrap();
+    let dt = 1.0 / 60.0;
+    let idle = CharacterInput::default();
+    let uphill = CharacterInput { move_direction: Vec3::new(-1.0, 0.0, 0.0), camera_yaw: 0.0, ..Default::default() };
+    let downhill = CharacterInput { move_direction: Vec3::new(1.0, 0.0, 0.0), camera_yaw: 0.0, ..Default::default() };
+
+    // Land on the slope and settle
+    for _ in 0..90 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+    }
+    assert!(character.is_on_ground(), "character should land on the slope");
+
+    // Walk uphill: keep moving and stay grounded every frame
+    let before_up = character.position(&world);
+    let mut previous = before_up;
+    for frame in 0..120 {
+        character.update(&mut world, dt, uphill);
+        world.step(dt, 1);
+        let now = character.position(&world);
+        assert!(character.is_on_ground(), "character should stay grounded while walking uphill (frame {frame})");
+        if frame >= 15 {
+            let progress = previous.x - now.x;
+            assert!(progress > 0.005, "character should keep moving uphill (frame {frame}, moved {progress:.4} m)");
+        }
+        previous = now;
+    }
+    let after_up = previous;
+    let up_distance = before_up.x - after_up.x;
+    let up_rise = after_up.y - before_up.y;
+    assert!(up_distance > 0.5, "character should walk uphill, moved {up_distance:.2} m");
+    assert!(up_rise > 0.25, "character should rise uphill, rose {up_rise:.2} m");
+
+    // Release input on the slope: stop quickly, then stay still and grounded
+    let release_up = character.position(&world);
+    let mut previous = release_up;
+    for frame in 0..60 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+        assert!(character.is_on_ground(), "character should stay grounded while stopping uphill (frame {frame})");
+        previous = character.position(&world);
+    }
+    let stopped_up = previous;
+    let coast_up = Vec3::new(stopped_up.x - release_up.x, 0.0, stopped_up.z - release_up.z).length();
+    assert!(coast_up < 3.0, "character should stop soon after input stops uphill, coasted {coast_up:.2} m");
+    previous = stopped_up;
+    for frame in 0..120 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+        assert!(character.is_on_ground(), "character should stay grounded while idle uphill (frame {frame})");
+        previous = character.position(&world);
+    }
+    let settled_up = previous;
+    let drift_up = Vec3::new(settled_up.x - stopped_up.x, 0.0, settled_up.z - stopped_up.z).length();
+    assert!(drift_up < 0.005, "character should stay still after stopping uphill, drifted {drift_up:.3} m");
+
+    // Walk downhill: keep moving and stay grounded every frame
+    let before_down = character.position(&world);
+    let mut previous = before_down;
+    for frame in 0..120 {
+        character.update(&mut world, dt, downhill);
+        world.step(dt, 1);
+        let now = character.position(&world);
+        assert!(character.is_on_ground(), "character should stay grounded while walking downhill (frame {frame})");
+        if frame >= 15 {
+            let progress = now.x - previous.x;
+            assert!(progress > 0.005, "character should keep moving downhill (frame {frame}, moved {progress:.4} m)");
+        }
+        previous = now;
+    }
+    let after_down = previous;
+    let down_distance = after_down.x - before_down.x;
+    let down_drop = before_down.y - after_down.y;
+    assert!(down_distance > 5.0, "character should walk downhill, moved {down_distance:.2} m");
+    assert!(down_drop > 2.0, "character should go down the slope, dropped {down_drop:.2} m");
+
+    // Release input on the slope: stop quickly, then stay still and grounded
+    let release_down = character.position(&world);
+    let mut previous = release_down;
+    for frame in 0..60 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+        assert!(character.is_on_ground(), "character should stay grounded while stopping downhill (frame {frame})");
+        previous = character.position(&world);
+    }
+    let stopped_down = previous;
+    let coast_down = Vec3::new(stopped_down.x - release_down.x, 0.0, stopped_down.z - release_down.z).length();
+    assert!(coast_down < 3.0, "character should stop soon after input stops downhill, coasted {coast_down:.2} m");
+    previous = stopped_down;
+    for frame in 0..120 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+        assert!(character.is_on_ground(), "character should stay grounded while idle downhill (frame {frame})");
+        previous = character.position(&world);
+    }
+    let settled_down = previous;
+    let drift_down = Vec3::new(settled_down.x - stopped_down.x, 0.0, settled_down.z - stopped_down.z).length();
+    assert!(drift_down < 0.005, "character should stay still after stopping downhill, drifted {drift_down:.3} m");
+}
+
+#[test]
 fn character_slides_down_slope_steeper_than_climb_limit() {
     let config = CharacterConfig::default();
     let angle = 60.0_f32.to_radians();
