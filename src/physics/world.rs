@@ -638,7 +638,8 @@ pub fn default_character_controller(max_slope_angle: f32, step_height: f32) -> K
             include_dynamic_bodies: true,
         }),
         max_slope_climb_angle: max_slope_angle,
-        min_slope_slide_angle: 0.5,
+        // Only slopes too steep to climb should slide. Walkable slopes must hold the character still.
+        min_slope_slide_angle: max_slope_angle,
         snap_to_ground: Some(CharacterLength::Absolute(0.3)),
         ..Default::default()
     }

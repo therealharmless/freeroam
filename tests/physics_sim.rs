@@ -105,6 +105,50 @@ fn character_stands_walks_and_jumps() {
 }
 
 #[test]
+fn character_stays_still_on_walkable_slope() {
+    let angle = 35.0_f32.to_radians();
+    let mut world = PhysicsWorld::new(PhysicsConfig::default()).unwrap();
+    world.create_static_body(
+        Shape::r#box(Vec3::new(50.0, 1.0, 50.0)),
+        Vec3::ZERO,
+        Quat::from_rotation_z(angle),
+        PhysicsLayer::Static,
+    );
+    let mut character = CharacterController::new(
+        &mut world,
+        CharacterConfig::default(),
+        Vec3::new(0.0, 1.0, 0.0),
+        Quat::IDENTITY,
+    )
+    .unwrap();
+    let dt = 1.0 / 60.0;
+    let idle = CharacterInput::default();
+
+    // Fall onto the slope and settle
+    for _ in 0..120 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+    }
+    assert!(character.is_on_ground(), "character should stand on the slope");
+    let before = character.position(&world);
+
+    // Stay idle for 5 seconds: a walkable slope must not make the character slide
+    for _ in 0..300 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+    }
+    let after = character.position(&world);
+    let drift = Vec3::new(after.x - before.x, 0.0, after.z - before.z).length();
+    assert!(
+        drift < 0.005,
+        "character should stay still on a {:.0} degree slope, drifted {:.3} m",
+        angle.to_degrees(),
+        drift
+    );
+    assert!(character.is_on_ground(), "character should stay grounded on the slope");
+}
+
+#[test]
 fn vehicle_accelerates_on_flat_ground() {
     let mut world = flat_world(600.0);
     let cfg = VehicleConfig::default();

@@ -85,6 +85,7 @@ pub struct CharacterController {
     body_id: BodyID,
     shape: ShapeRef,
     controller: KinematicCharacterController,
+    normal_nudge_factor: f32,
     horizontal_velocity: Vec3,
     state: CharacterState,
     previous_state: CharacterState,
@@ -115,6 +116,7 @@ impl CharacterController {
         let _crouch_height = config.crouch_height;
         let shape = Shape::capsule(config.capsule_half_height, config.radius);
         let controller = default_character_controller(config.max_slope_angle, config.step_height);
+        let normal_nudge_factor = controller.normal_nudge_factor;
         let center = position + Vec3::Y * Self::center_offset(&config);
         let body_id = physics_world.create_kinematic_body(
             shape.clone(),
@@ -128,6 +130,7 @@ impl CharacterController {
             body_id,
             shape,
             controller,
+            normal_nudge_factor,
             horizontal_velocity: Vec3::ZERO,
             state: CharacterState::Idle,
             previous_state: CharacterState::Idle,
@@ -177,6 +180,14 @@ impl CharacterController {
                 self.horizontal_velocity *= ((speed - friction * speed.max(1.0)) / speed).max(0.0);
             }
         }
+
+        // The controller nudge keeps moving characters unstuck, but while standing still
+        // it pushes along the slope normal every frame and causes a slow downhill slide.
+        let standing_still = self.on_ground
+            && !input.jump
+            && target.length_squared() < 0.01
+            && self.horizontal_velocity.length_squared() < 1e-6;
+        self.controller.normal_nudge_factor = if standing_still { 0.0 } else { self.normal_nudge_factor };
 
         // Vertical velocity: gravity, or jump from the ground. No jumping while crouched.
         if input.jump && !input.crouch && self.on_ground && self.jump_cooldown <= 0.0 {
