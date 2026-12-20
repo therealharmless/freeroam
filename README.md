@@ -1,7 +1,7 @@
 # FreeRoam
 
 FreeRoam is a GTA-inspired open-world game and engine written in Rust with `wgpu` and `winit`.
-This is an early prototype. It boots into a test scene with procedural terrain, colored test cubes, sun shadows and post-processing.
+This is an early prototype. It boots into a test scene with real elevation terrain (procedural fallback), colored test cubes, sun shadows and post-processing.
 
 ## Current status
 
@@ -13,14 +13,16 @@ Many gameplay systems are stubs or early frameworks. See [PROJECT_STATUS.md](PRO
 - **Window and render loop**: `winit` window, `wgpu` renderer, fixed timestep update.
 - **PBR rendering**: forward PBR pipeline (`shaders/pbr.vert.wgsl`, `shaders/pbr.frag.wgsl`) into an HDR target.
 - **Antialiasing**: 4x MSAA on the HDR scene target. The sky pass resolves it before FXAA.
-- **Terrain**: procedural heightmap terrain with LOD tiles, biome blending and frustum culling (`src/graphics/terrain.rs`).
+- **Terrain**: real elevation heightmap terrain (bundled Los Angeles coastal region, sea level water) with procedural fallback, real LOD tile meshes (65/33/17/9/5 grids), chunk-aligned tiles that use loaded chunk heights when available, horizontal-distance LOD choice, biome blending, camera-frustum and shadow-box tile culling (`src/world/elevation.rs`, `src/graphics/terrain.rs`).
+- **Culling, LOD and stats**: chunk objects use full/far mesh LODs with distance culling; renderer model batches are frustum- and distance-culled with per-batch LODs and report `RenderStats`. Set `FREEROAM_STATS=1` to log FPS, the 60 Hz budget PASS/FAIL, stage times and draw counts once per second.
 - **Shadows**: one sun shadow map (4096 x 4096, 800 m box, soft edge fade). Terrain and test cubes cast into it. Terrain and PBR objects receive it.
-- **Water**: a large radial water plane with Gerstner waves, alpha blended in the transparent pass, at world height 45 (fills the low valleys around the test hill).
+- **Water**: chunk water surfaces with Gerstner waves, alpha blended in the transparent pass, built from loaded chunk water levels and water flags, with outer ocean around the loaded chunk bounds at the active terrain sea level (0 m for real elevation, 45 m for the procedural fallback).
 - **Sky**: full-screen sky pass (`shaders/sky.vert.wgsl`, `shaders/sky.frag.wgsl`).
 - **Post-processing**: FXAA, bloom, and a final tonemap/grade pass.
 - **Physics**: working Rapier3D world, on-foot character controller, 6-part ragdoll, arcade vehicle physics, collision layers, sensors and queries (`src/physics/`).
 - **Gameplay**: third-person player on foot and in a car, with a follow camera and movable player/car markers.
 - **Map model and assets**: first region layout with 11 roads, 23 junctions and 8 signs (`src/world/map_layout.rs`), generated road and highway-sign textures in `assets/textures/`, and a top-down preview in `assets/maps/`. See [docs/MAP.md](docs/MAP.md).
+- **Chunk files**: stable `FRCH` binary chunk format (terrain, water, roads, buildings, signs, props and colliders) with validation and checksum, `FileChunkProvider` (`chunk_{x}_{z}.frchunk`), optional `assets/chunks` loading with generator fallback, and `cargo run --example export_chunks` to write region chunks. Loaded chunk heights and water data drive terrain and water rendering (`src/world/chunk_format.rs`).
 - **Debug overlay**: egui-based overlay (FPS and frame stats).
 
 ### Early frameworks and stubs
@@ -112,7 +114,7 @@ PROJECT_STATUS.md    Dated status and notes for each system
 
 ## Known limitations
 
-- The map layout, roads and signs are data and image assets only; they are not rendered or given physics colliders in the 3D scene yet.
+- The current region layout is a test sandbox. Roads, signs, buildings and props render as streamed chunk meshes, and static box colliders exist for buildings, crates, barriers, lamps and signs, but road beds are not flattened into the terrain yet.
 - The sun shadow map covers an 800 m box fitted around the camera.
   Things outside the box are lit. The shadow fades out near the box edge.
 - Water uses placeholder textures (flat normal maps, no foam, no caustics, simple reflection gradient).

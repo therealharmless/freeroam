@@ -244,7 +244,7 @@ var layer3_albedo: texture_2d<f32>;
 @group(1) @binding(5)
 var terrain_sampler_: sampler;
 
-// Shadow map (single cascade fitted around the camera)
+// Shadow map (single shadow map fitted around the camera)
 struct ShadowUniform {
     light_view_proj: mat4x4<f32>,
 }

@@ -640,42 +640,6 @@ fn evaluate_ibl(
     return diffuse + specular;
 }
 
-// Shadow mapping (PCF)
-fn shadow_pcf(
-    shadow_map: texture_2d_array<f32>,
-    shadow_sampler_: sampler_comparison,
-    shadow_coord: vec4<f32>,
-    cascade_index: u32,
-    bias: f32
-) -> f32 {
-    let depth = shadow_coord.z / shadow_coord.w;
-    let proj_coord = shadow_coord.xy / shadow_coord.w;
-
-    // PCF 3x3
-    let texel_size = 1.0 / vec2<f32>(textureDimensions(shadow_map));
-    var shadow = 0.0;
-    for (var x = -1; x <= 1; x++) {
-        for (var y = -1; y <= 1; y++) {
-            let offset = vec2<f32>(f32(x), f32(y)) * texel_size;
-            shadow += textureSampleCompare(
-                shadow_map,
-                shadow_sampler_,
-                vec3<f32>(proj_coord + offset, depth - bias),
-                f32(cascade_index)
-            );
-        }
-    }
-    return shadow / 9.0;
-}
-
-// Cascaded shadow map selection
-fn get_cascade_index(depth: f32, splits: array<f32, 4>) -> u32 {
-    if (depth < splits[0]) { return 0; }
-    if (depth < splits[1]) { return 1; }
-    if (depth < splits[2]) { return 2; }
-    return 3;
-}
-
 // Screen-space ambient occlusion (SSAO)
 fn ssao(
     normal: vec3<f32>,

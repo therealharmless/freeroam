@@ -2,13 +2,127 @@
 
 use crate::assets::manager::{AssetLoader, AnyAsset, AssetManager, ModelAsset, MeshData, MaterialData, NodeData, AnimationData, AnimationChannel, TextureAsset, AlphaMode, Handle};
 use crate::assets::texture::TextureLoader;
-use wgpu::*;
-use wgpu::util::DeviceExt;
+use crate::graphics::pipeline::Vertex;
+use wgpu::{Device, Queue};
 use anyhow::Result;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::path::Path;
 use gltf::{Document, Primitive};
 use tracing::info;
+
+/// Texture handles for a glTF document, split by color space.
+/// Base color and emissive textures are sRGB; normal, metallic-roughness and occlusion textures are linear.
+#[derive(Default)]
+struct GltfTextureHandles {
+    srgb: Vec<Option<Handle<TextureAsset>>>,
+    linear: Vec<Option<Handle<TextureAsset>>>,
+}
+
+impl GltfTextureHandles {
+    fn empty(texture_count: usize) -> Self {
+        Self {
+            srgb: vec![None; texture_count],
+            linear: vec![None; texture_count],
+        }
+    }
+
+    fn srgb(&self, index: usize) -> Option<Handle<TextureAsset>> {
+        self.srgb.get(index).copied().flatten()
+    }
+
+    fn linear(&self, index: usize) -> Option<Handle<TextureAsset>> {
+        self.linear.get(index).copied().flatten()
+    }
+}
+
+fn u16_le_to_u8(bytes: &[u8]) -> u8 {
+    let v = u16::from_le_bytes([bytes[0], bytes[1]]);
+    (v >> 8) as u8
+}
+
+fn f32_le_to_u8(bytes: &[u8]) -> u8 {
+    let v = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// Convert decoded glTF image pixels to RGBA8.
+fn gltf_image_to_rgba8(image: &gltf::image::Data) -> Result<Vec<u8>> {
+    use gltf::image::Format;
+    let pixel_count = (image.width as usize) * (image.height as usize);
+    let pixels = &image.pixels;
+    let mut out = Vec::with_capacity(pixel_count * 4);
+
+    match image.format {
+        Format::R8 => {
+            for &r in pixels {
+                out.extend_from_slice(&[r, r, r, 255]);
+            }
+        }
+        Format::R8G8 => {
+            for p in pixels.chunks_exact(2) {
+                out.extend_from_slice(&[p[0], p[1], 0, 255]);
+            }
+        }
+        Format::R8G8B8 => {
+            for p in pixels.chunks_exact(3) {
+                out.extend_from_slice(&[p[0], p[1], p[2], 255]);
+            }
+        }
+        Format::R8G8B8A8 => out.extend_from_slice(pixels),
+        Format::R16 => {
+            for p in pixels.chunks_exact(2) {
+                let r = u16_le_to_u8(p);
+                out.extend_from_slice(&[r, r, r, 255]);
+            }
+        }
+        Format::R16G16 => {
+            for p in pixels.chunks_exact(4) {
+                out.extend_from_slice(&[u16_le_to_u8(&p[0..2]), u16_le_to_u8(&p[2..4]), 0, 255]);
+            }
+        }
+        Format::R16G16B16 => {
+            for p in pixels.chunks_exact(6) {
+                out.extend_from_slice(&[u16_le_to_u8(&p[0..2]), u16_le_to_u8(&p[2..4]), u16_le_to_u8(&p[4..6]), 255]);
+            }
+        }
+        Format::R16G16B16A16 => {
+            for p in pixels.chunks_exact(8) {
+                out.extend_from_slice(&[
+                    u16_le_to_u8(&p[0..2]),
+                    u16_le_to_u8(&p[2..4]),
+                    u16_le_to_u8(&p[4..6]),
+                    u16_le_to_u8(&p[6..8]),
+                ]);
+            }
+        }
+        Format::R32G32B32FLOAT => {
+            for p in pixels.chunks_exact(12) {
+                out.extend_from_slice(&[
+                    f32_le_to_u8(&p[0..4]),
+                    f32_le_to_u8(&p[4..8]),
+                    f32_le_to_u8(&p[8..12]),
+                    255,
+                ]);
+            }
+        }
+        Format::R32G32B32A32FLOAT => {
+            for p in pixels.chunks_exact(16) {
+                out.extend_from_slice(&[
+                    f32_le_to_u8(&p[0..4]),
+                    f32_le_to_u8(&p[4..8]),
+                    f32_le_to_u8(&p[8..12]),
+                    f32_le_to_u8(&p[12..16]),
+                ]);
+            }
+        }
+    }
+
+    if out.len() != pixel_count * 4 {
+        return Err(anyhow::anyhow!("glTF image pixel count does not match its size"));
+    }
+    Ok(out)
+}
 
 /// glTF loader
 #[allow(dead_code)]
@@ -24,222 +138,191 @@ impl GltfLoader {
         Ok(Self { device, queue, texture_loader })
     }
 
-    /// Load a glTF model from file
+    /// Load a glTF model from file. Textures are stored in `asset_manager`.
     pub fn load_gltf(&self, path: &Path, asset_manager: &mut AssetManager) -> Result<ModelAsset> {
         info!("Loading glTF: {:?}", path);
-
         let (doc, buffers, images) = gltf::import(path)?;
+        let texture_handles = self.load_textures(&doc, &images, asset_manager)?;
+        Self::build_model(&doc, &buffers, &texture_handles)
+    }
 
+    /// Convert a glTF document into engine data. Meshes become engine `Vertex` lists.
+    fn build_model(
+        doc: &Document,
+        buffers: &[gltf::buffer::Data],
+        texture_handles: &GltfTextureHandles,
+    ) -> Result<ModelAsset> {
         let mut meshes = Vec::new();
         let mut materials = Vec::new();
         let mut nodes = Vec::new();
         let mut animations = Vec::new();
 
-        // Load textures first and store in asset manager
-        let texture_handles = self.load_textures(&doc, &images, path, asset_manager)?;
-
-        // Load meshes
         for mesh in doc.meshes() {
+            let name = mesh.name().unwrap_or("").to_string();
             for primitive in mesh.primitives() {
-                let mesh_data = self.load_primitive(&primitive, &buffers, &texture_handles, &doc)?;
-                meshes.push(mesh_data);
+                meshes.push(Self::load_primitive(&primitive, buffers, &name)?);
+            }
+        }
+        for material in doc.materials() {
+            materials.push(Self::load_material(&material, texture_handles)?);
+        }
+        for node in doc.nodes() {
+            nodes.push(Self::load_node(&node)?);
+        }
+        for animation in doc.animations() {
+            animations.push(Self::load_animation(&animation, buffers)?);
+        }
+
+        Ok(ModelAsset { meshes, materials, nodes, animations })
+    }
+
+    /// Load the textures used by glTF materials. Each texture is loaded in the color space
+    /// of its slot: base color and emissive are sRGB, normal / metallic-roughness / occlusion are linear.
+    fn load_textures(
+        &self,
+        doc: &Document,
+        images: &[gltf::image::Data],
+        asset_manager: &mut AssetManager,
+    ) -> Result<GltfTextureHandles> {
+        let mut handles = GltfTextureHandles::empty(doc.textures().len());
+        let mut cache: HashMap<(usize, bool), Handle<TextureAsset>> = HashMap::new();
+
+        for material in doc.materials() {
+            let pbr = material.pbr_metallic_roughness();
+
+            // Color textures: sRGB
+            if let Some(info) = pbr.base_color_texture() {
+                let index = info.texture().index();
+                handles.srgb[index] = Some(self.load_texture_slot(info.texture(), images, true, &mut cache, asset_manager)?);
+            }
+            if let Some(info) = material.emissive_texture() {
+                let index = info.texture().index();
+                handles.srgb[index] = Some(self.load_texture_slot(info.texture(), images, true, &mut cache, asset_manager)?);
+            }
+
+            // Data textures: linear
+            if let Some(info) = material.normal_texture() {
+                let index = info.texture().index();
+                handles.linear[index] = Some(self.load_texture_slot(info.texture(), images, false, &mut cache, asset_manager)?);
+            }
+            if let Some(info) = pbr.metallic_roughness_texture() {
+                let index = info.texture().index();
+                handles.linear[index] = Some(self.load_texture_slot(info.texture(), images, false, &mut cache, asset_manager)?);
+            }
+            if let Some(info) = material.occlusion_texture() {
+                let index = info.texture().index();
+                handles.linear[index] = Some(self.load_texture_slot(info.texture(), images, false, &mut cache, asset_manager)?);
             }
         }
 
-        // Load materials
-        for material in doc.materials() {
-            let mat_data = self.load_material(&material, &texture_handles)?;
-            materials.push(mat_data);
-        }
-
-        // Load nodes
-        for node in doc.nodes() {
-            let node_data = self.load_node(&node, &doc, &buffers)?;
-            nodes.push(node_data);
-        }
-
-        // Load animations
-        for animation in doc.animations() {
-            let anim_data = self.load_animation(&animation, &doc, &buffers)?;
-            animations.push(anim_data);
-        }
-
-        Ok(ModelAsset {
-            meshes,
-            materials,
-            nodes,
-            animations,
-        })
+        Ok(handles)
     }
 
-    fn load_textures(&self, doc: &Document, images: &[gltf::image::Data], _base_path: &Path, asset_manager: &mut AssetManager) -> Result<Vec<Option<Handle<TextureAsset>>>> {
-        let mut texture_handles = Vec::with_capacity(doc.textures().len());
-
-        for texture in doc.textures() {
-            let source = texture.source();
-            let image = &images[source.index()];
-
-            // Determine if sRGB
-            let is_srgb = true; // Default for base color
-
-            let texture_asset = self.texture_loader.load_from_bytes(
-                &image.pixels,
-                &format!("gltf_texture_{}", source.index()),
-                is_srgb,
-            )?;
-
-            // Store texture in asset manager and get handle
-            let handle = asset_manager.load_texture(texture_asset)?;
-            texture_handles.push(Some(handle));
+    fn load_texture_slot(
+        &self,
+        texture: gltf::Texture,
+        images: &[gltf::image::Data],
+        is_srgb: bool,
+        cache: &mut HashMap<(usize, bool), Handle<TextureAsset>>,
+        asset_manager: &mut AssetManager,
+    ) -> Result<Handle<TextureAsset>> {
+        let image_index = texture.source().index();
+        let key = (image_index, is_srgb);
+        if let Some(&handle) = cache.get(&key) {
+            return Ok(handle);
         }
 
-        Ok(texture_handles)
+        let image = images
+            .get(image_index)
+            .ok_or_else(|| anyhow::anyhow!("glTF texture references missing image {}", image_index))?;
+        let rgba = gltf_image_to_rgba8(image)?;
+        let label = format!("gltf_texture_{}_{}", image_index, if is_srgb { "srgb" } else { "linear" });
+        let texture_asset = self.texture_loader.load_rgba8(&rgba, image.width, image.height, &label, is_srgb)?;
+        let handle = asset_manager.load_texture(texture_asset)?;
+        cache.insert(key, handle);
+        Ok(handle)
     }
 
     fn load_primitive(
-        &self,
         primitive: &Primitive,
         buffers: &[gltf::buffer::Data],
-        _texture_handles: &[Option<Handle<TextureAsset>>],
-        _doc: &Document,
+        name: &str,
     ) -> Result<MeshData> {
         let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
 
-        // Read positions (required)
-        let positions: Vec<[f32; 3]> = reader.read_positions()
+        // Positions are required
+        let positions: Vec<[f32; 3]> = reader
+            .read_positions()
             .ok_or_else(|| anyhow::anyhow!("Primitive missing positions"))?
             .collect();
+        let vertex_count = positions.len();
 
-        // Read normals
-        let normals: Vec<[f32; 3]> = reader.read_normals()
+        let normals: Vec<[f32; 3]> = reader
+            .read_normals()
             .map(|n| n.collect())
-            .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
-
-        // Read tangents
-        let tangents: Vec<[f32; 4]> = reader.read_tangents()
+            .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; vertex_count]);
+        let tangents: Vec<[f32; 4]> = reader
+            .read_tangents()
             .map(|t| t.collect())
-            .unwrap_or_else(|| vec![[1.0, 0.0, 0.0, 1.0]; positions.len()]);
-
-        // Read UVs (TEXCOORD_0)
-        let uvs: Vec<[f32; 2]> = reader.read_tex_coords(0)
+            .unwrap_or_else(|| vec![[1.0, 0.0, 0.0, 1.0]; vertex_count]);
+        let uvs: Vec<[f32; 2]> = reader
+            .read_tex_coords(0)
             .map(|uv| uv.into_f32().collect())
-            .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
-
-        // Read UVs (TEXCOORD_1)
-        let uvs2: Vec<[f32; 2]> = reader.read_tex_coords(1)
+            .unwrap_or_else(|| vec![[0.0, 0.0]; vertex_count]);
+        let uvs2: Vec<[f32; 2]> = reader
+            .read_tex_coords(1)
             .map(|uv| uv.into_f32().collect())
-            .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
+            .unwrap_or_else(|| vec![[0.0, 0.0]; vertex_count]);
 
-        // Read colors (COLOR_0)
-        let colors: Vec<[f32; 4]> = reader.read_colors(0)
-            .map(|c| c.into_rgba_f32().collect())
-            .unwrap_or_else(|| vec![[1.0, 1.0, 1.0, 1.0]; positions.len()]);
+        // Engine vertex format, interleaved as Vertex
+        let mut vertices = Vec::with_capacity(vertex_count);
+        for i in 0..vertex_count {
+            vertices.push(Vertex {
+                position: positions[i],
+                normal: normals[i],
+                tangent: tangents[i],
+                uv: uvs[i],
+                uv2: uvs2[i],
+            });
+        }
 
-        // Read joints and weights for skinning
-        let _joints: Vec<[u16; 4]> = reader.read_joints(0)
-            .map(|j| j.into_u16().collect())
-            .unwrap_or_else(|| vec![[0, 0, 0, 0]; positions.len()]);
+        // Unindexed primitives draw vertices in order
+        let indices: Vec<u32> = reader
+            .read_indices()
+            .map(|i| i.into_u32().collect())
+            .unwrap_or_else(|| (0..vertex_count as u32).collect());
 
-        let _weights: Vec<[f32; 4]> = reader.read_weights(0)
-            .map(|w| w.into_f32().collect())
-            .unwrap_or_else(|| vec![[1.0, 0.0, 0.0, 0.0]; positions.len()]);
-
-        // Read indices
-        let indices: Option<Vec<u32>> = reader.read_indices().map(|i| i.into_u32().collect());
-
-        let vertex_count = positions.len() as u32;
-        let index_count = indices.as_ref().map(|i| i.len() as u32).unwrap_or(vertex_count);
-
-        // Calculate bounds
-        let mut min = glam::Vec3::new(f32::MAX, f32::MAX, f32::MAX);
-        let mut max = glam::Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+        let mut min = glam::Vec3::splat(f32::MAX);
+        let mut max = glam::Vec3::splat(f32::MIN);
         for pos in &positions {
             let p = glam::Vec3::from(*pos);
             min = min.min(p);
             max = max.max(p);
         }
 
-        // Create vertex buffer
-        let mut vertex_data = Vec::with_capacity(positions.len() * 64); // Approximate
-
-        for i in 0..positions.len() {
-            // Position
-            vertex_data.extend_from_slice(bytemuck::bytes_of(&positions[i]));
-            // Normal
-            vertex_data.extend_from_slice(bytemuck::bytes_of(&normals[i]));
-            // Tangent
-            vertex_data.extend_from_slice(bytemuck::bytes_of(&tangents[i]));
-            // UV
-            vertex_data.extend_from_slice(bytemuck::bytes_of(&uvs[i]));
-            // UV2
-            vertex_data.extend_from_slice(bytemuck::bytes_of(&uvs2[i]));
-            // Color (packed into layer_weights for now)
-            vertex_data.extend_from_slice(bytemuck::bytes_of(&colors[i]));
-        }
-
-        let vertex_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("GLTF Vertex Buffer"),
-            contents: &vertex_data,
-            usage: BufferUsages::VERTEX,
-        });
-
-        let index_buffer = if let Some(indices) = indices {
-            Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("GLTF Index Buffer"),
-                contents: bytemuck::cast_slice(&indices),
-                usage: BufferUsages::INDEX,
-            }))
-        } else {
-            None
-        };
-
         Ok(MeshData {
-            name: "".to_string(),
-            vertex_buffer,
-            index_buffer,
-            index_count,
-            vertex_count,
+            name: name.to_string(),
+            vertices,
+            indices,
             material_index: primitive.material().index(),
             bounds: (min, max),
         })
     }
 
     fn load_material(
-        &self,
         material: &gltf::Material,
-        texture_handles: &[Option<Handle<TextureAsset>>],
+        texture_handles: &GltfTextureHandles,
     ) -> Result<MaterialData> {
         let pbr = material.pbr_metallic_roughness();
 
-        // Base color texture
-        let albedo_texture = pbr.base_color_texture().and_then(|info| {
-            let idx = info.texture().index();
-            texture_handles.get(idx).cloned().flatten()
-        });
+        // Color textures (sRGB)
+        let albedo_texture = pbr.base_color_texture().and_then(|info| texture_handles.srgb(info.texture().index()));
+        let emissive_texture = material.emissive_texture().and_then(|info| texture_handles.srgb(info.texture().index()));
 
-        // Normal texture
-        let normal_texture = material.normal_texture().and_then(|info| {
-            let idx = info.texture().index();
-            texture_handles.get(idx).cloned().flatten()
-        });
-
-        // Metallic-roughness texture
-        let metallic_roughness_texture = pbr.metallic_roughness_texture().and_then(|info| {
-            let idx = info.texture().index();
-            texture_handles.get(idx).cloned().flatten()
-        });
-
-        // Occlusion texture
-        let occlusion_texture = material.occlusion_texture().and_then(|info| {
-            let idx = info.texture().index();
-            texture_handles.get(idx).cloned().flatten()
-        });
-
-        // Emissive texture
-        let emissive_texture = material.emissive_texture().and_then(|info| {
-            let idx = info.texture().index();
-            texture_handles.get(idx).cloned().flatten()
-        });
+        // Data textures (linear)
+        let normal_texture = material.normal_texture().and_then(|info| texture_handles.linear(info.texture().index()));
+        let metallic_roughness_texture = pbr.metallic_roughness_texture().and_then(|info| texture_handles.linear(info.texture().index()));
+        let occlusion_texture = material.occlusion_texture().and_then(|info| texture_handles.linear(info.texture().index()));
 
         // Alpha mode
         let alpha_mode = match material.alpha_mode() {
@@ -249,7 +332,7 @@ impl GltfLoader {
         };
 
         Ok(MaterialData {
-            name: "".to_string(),
+            name: material.name().unwrap_or("").to_string(),
             albedo_factor: pbr.base_color_factor(),
             metallic_factor: pbr.metallic_factor(),
             roughness_factor: pbr.roughness_factor(),
@@ -267,12 +350,7 @@ impl GltfLoader {
         })
     }
 
-    fn load_node(
-        &self,
-        node: &gltf::Node,
-        _doc: &Document,
-        _buffers: &[gltf::buffer::Data],
-    ) -> Result<NodeData> {
+    fn load_node(node: &gltf::Node) -> Result<NodeData> {
         let (translation, rotation, scale) = node.transform().decomposed();
 
         let children = node.children().map(|c| c.index()).collect();
@@ -280,7 +358,7 @@ impl GltfLoader {
         let mesh_index = node.mesh().map(|m| m.index());
 
         Ok(NodeData {
-            name: "".to_string(),
+            name: node.name().unwrap_or("").to_string(),
             mesh_index,
             children,
             transform: glam::Mat4::from_scale_rotation_translation(
@@ -295,9 +373,7 @@ impl GltfLoader {
     }
 
     fn load_animation(
-        &self,
         animation: &gltf::Animation,
-        _doc: &Document,
         buffers: &[gltf::buffer::Data],
     ) -> Result<AnimationData> {
         let mut channels = Vec::new();
@@ -394,7 +470,7 @@ impl GltfLoader {
         }
 
         Ok(AnimationData {
-            name: "".to_string(),
+            name: animation.name().unwrap_or("").to_string(),
             duration,
             channels,
         })
@@ -402,15 +478,22 @@ impl GltfLoader {
 }
 
 impl AssetLoader for GltfLoader {
-    fn load(&self, _bytes: &[u8], _device: &Device, _queue: &Queue) -> Result<Box<dyn AnyAsset>> {
-        // For loading from bytes, we'd need to write to temp file or use gltf::Gltf::from_slice
-        // This is a simplified version - in practice would handle embedded buffers
-        Err(anyhow::anyhow!("GLTF loading from bytes not implemented, use load_gltf(path)"))
+    fn load(&self, bytes: &[u8], _device: &Device, _queue: &Queue) -> Result<Box<dyn AnyAsset>> {
+        let model = parse_gltf_bytes(bytes)?;
+        Ok(Box::new(model))
     }
 
     fn extensions(&self) -> &[&str] {
         &["gltf", "glb"]
     }
+}
+
+/// Parse a glTF or GLB model from memory into engine data. Texture handles stay empty
+/// because there is no asset manager here; use `GltfLoader::load_gltf` to load textures.
+pub fn parse_gltf_bytes(bytes: &[u8]) -> Result<ModelAsset> {
+    let (doc, buffers, _images) = gltf::import_slice(bytes)?;
+    let texture_handles = GltfTextureHandles::empty(doc.textures().len());
+    GltfLoader::build_model(&doc, &buffers, &texture_handles)
 }
 
 /// Load glTF with embedded resources
@@ -419,9 +502,7 @@ pub fn load_gltf_from_bytes(
     _queue: &Queue,
     bytes: &[u8],
 ) -> Result<ModelAsset> {
-    let _gltf = gltf::Gltf::from_slice(bytes)?;
-    // Would need to handle embedded buffers/images
-    Err(anyhow::anyhow!("Not fully implemented"))
+    parse_gltf_bytes(bytes)
 }
 
 /// Animation player for runtime animation

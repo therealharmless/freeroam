@@ -1,6 +1,7 @@
 //! Asset manager for loading and caching game assets
 
 use crate::graphics::Renderer;
+use crate::graphics::pipeline::Vertex;
 use wgpu::*;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -136,6 +137,25 @@ impl AssetManager {
 
         debug!("Loaded asset: {:?} (id: {})", path, id);
 
+        Ok(Handle { id, _phantom: std::marker::PhantomData })
+    }
+
+    /// Load a glTF model from file, including its textures (stored in this manager).
+    pub fn load_gltf(&mut self, path: &Path) -> Result<Handle<ModelAsset>> {
+        let full_path = self.asset_dir.join(path);
+        if !full_path.exists() {
+            return Err(anyhow::anyhow!("Asset not found: {:?}", full_path));
+        }
+
+        let loader = crate::assets::gltf::GltfLoader::new(self.device.clone(), self.queue.clone())?;
+        let model = loader.load_gltf(&full_path, self)?;
+
+        let id = self.next_id;
+        self.next_id += 1;
+        self.assets.insert(id, Box::new(model));
+        self.paths.insert(id, full_path);
+
+        debug!("Loaded glTF model: {:?} (id: {})", path, id);
         Ok(Handle { id, _phantom: std::marker::PhantomData })
     }
 
@@ -280,14 +300,12 @@ impl AnyAsset for ModelAsset {
     }
 }
 
-/// Mesh data
-#[derive(Debug)]
+/// Mesh data in the engine vertex format. The renderer uploads it to the GPU.
+#[derive(Debug, Clone)]
 pub struct MeshData {
     pub name: String,
-    pub vertex_buffer: Buffer,
-    pub index_buffer: Option<Buffer>,
-    pub index_count: u32,
-    pub vertex_count: u32,
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
     pub material_index: Option<usize>,
     pub bounds: (glam::Vec3, glam::Vec3), // min, max
 }

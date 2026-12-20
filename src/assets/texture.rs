@@ -7,6 +7,78 @@ use std::sync::Arc;
 use image::{ImageReader, GenericImageView};
 use std::io::Cursor;
 
+fn srgb_byte_to_linear(byte: u8) -> f32 {
+    let c = byte as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_byte(linear: f32) -> u8 {
+    let c = linear.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0 + 0.5) as u8
+}
+
+/// Build the mip levels below level 0 for an RGBA8 image.
+/// Returns `(width, height, pixels)` for each level, starting at level 1.
+/// sRGB images are averaged in linear light and encoded back to sRGB.
+/// Linear images (normal, metallic-roughness, occlusion) are averaged directly.
+pub fn generate_mipmaps(rgba: &[u8], width: u32, height: u32, is_srgb: bool) -> Vec<(u32, u32, Vec<u8>)> {
+    let mut levels = Vec::new();
+    let mut prev_w = width.max(1);
+    let mut prev_h = height.max(1);
+    let mut prev = rgba.to_vec();
+    // Lookup table for sRGB byte -> linear float (avoids powf for every source texel)
+    let srgb_lut: [f32; 256] = std::array::from_fn(|i| srgb_byte_to_linear(i as u8));
+
+    while prev_w > 1 || prev_h > 1 {
+        let next_w = (prev_w / 2).max(1);
+        let next_h = (prev_h / 2).max(1);
+        let mut next = vec![0u8; (next_w * next_h * 4) as usize];
+
+        for y in 0..next_h {
+            for x in 0..next_w {
+                let x0 = (x * 2).min(prev_w - 1);
+                let x1 = (x * 2 + 1).min(prev_w - 1);
+                let y0 = (y * 2).min(prev_h - 1);
+                let y1 = (y * 2 + 1).min(prev_h - 1);
+                let samples = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+
+                for c in 0..4 {
+                    let value = if is_srgb && c < 3 {
+                        let sum: f32 = samples
+                            .iter()
+                            .map(|&(sx, sy)| srgb_lut[prev[((sy * prev_w + sx) * 4) as usize + c] as usize])
+                            .sum();
+                        linear_to_srgb_byte(sum / 4.0)
+                    } else {
+                        let sum: u32 = samples
+                            .iter()
+                            .map(|&(sx, sy)| prev[((sy * prev_w + sx) * 4) as usize + c] as u32)
+                            .sum();
+                        ((sum + 2) / 4) as u8
+                    };
+                    next[((y * next_w + x) * 4) as usize + c] = value;
+                }
+            }
+        }
+
+        levels.push((next_w, next_h, next.clone()));
+        prev = next;
+        prev_w = next_w;
+        prev_h = next_h;
+    }
+
+    levels
+}
+
 /// Texture loader supporting multiple formats
 pub struct TextureLoader {
     device: Arc<Device>,
@@ -18,7 +90,7 @@ impl TextureLoader {
         Ok(Self { device, queue })
     }
 
-    /// Load texture from bytes
+    /// Load texture from encoded bytes (PNG, JPEG, ...) and build its mip chain.
     pub fn load_from_bytes(&self, bytes: &[u8], label: &str, is_srgb: bool) -> Result<TextureAsset> {
         let img = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()?
@@ -26,6 +98,16 @@ impl TextureLoader {
 
         let dimensions = img.dimensions();
         let rgba = img.to_rgba8();
+        self.load_rgba8(rgba.as_raw(), dimensions.0, dimensions.1, label, is_srgb)
+    }
+
+    /// Upload an RGBA8 image and build its full mip chain.
+    /// `is_srgb` selects `Rgba8UnormSrgb` (color textures, decoded to linear by the GPU)
+    /// or `Rgba8Unorm` (normal, metallic-roughness and occlusion data).
+    pub fn load_rgba8(&self, rgba: &[u8], width: u32, height: u32, label: &str, is_srgb: bool) -> Result<TextureAsset> {
+        if width == 0 || height == 0 || rgba.len() != (width as usize * height as usize * 4) {
+            return Err(anyhow::anyhow!("Invalid RGBA8 texture data for {} ({}x{})", label, width, height));
+        }
 
         let format = if is_srgb {
             TextureFormat::Rgba8UnormSrgb
@@ -33,18 +115,21 @@ impl TextureLoader {
             TextureFormat::Rgba8Unorm
         };
 
+        let mips = generate_mipmaps(rgba, width, height, is_srgb);
+        let mip_levels = 1 + mips.len() as u32;
+
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some(label),
             size: Extent3d {
-                width: dimensions.0,
-                height: dimensions.1,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: mip_levels,
             sample_count: 1,
             dimension: TextureDimension::D2,
             format,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
         });
 
@@ -55,23 +140,46 @@ impl TextureLoader {
                 origin: Origin3d::ZERO,
                 aspect: TextureAspect::All,
             },
-            &rgba,
+            rgba,
             ImageDataLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * dimensions.0),
-                rows_per_image: Some(dimensions.1),
+                bytes_per_row: Some(4 * width),
+                rows_per_image: Some(height),
             },
             Extent3d {
-                width: dimensions.0,
-                height: dimensions.1,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
 
+        for (level, (w, h, data)) in mips.iter().enumerate() {
+            self.queue.write_texture(
+                ImageCopyTexture {
+                    texture: &texture,
+                    mip_level: level as u32 + 1,
+                    origin: Origin3d::ZERO,
+                    aspect: TextureAspect::All,
+                },
+                data,
+                ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * w),
+                    rows_per_image: Some(*h),
+                },
+                Extent3d {
+                    width: *w,
+                    height: *h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
         let view = texture.create_view(&TextureViewDescriptor::default());
 
+        let sampler_label = format!("{} Sampler", label);
         let sampler = self.device.create_sampler(&SamplerDescriptor {
-            label: Some(&format!("{} Sampler", label)),
+            label: Some(&sampler_label),
             address_mode_u: AddressMode::Repeat,
             address_mode_v: AddressMode::Repeat,
             address_mode_w: AddressMode::Repeat,
@@ -86,10 +194,10 @@ impl TextureLoader {
             texture,
             view,
             sampler,
-            width: dimensions.0,
-            height: dimensions.1,
+            width,
+            height,
             format,
-            mip_levels: 1,
+            mip_levels,
         })
     }
 

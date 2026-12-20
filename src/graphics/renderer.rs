@@ -1,23 +1,60 @@
 //! Main renderer implementation
 
+use crate::assets::manager::{AlphaMode, AssetManager, MaterialData, ModelAsset};
 use crate::engine::config::GraphicsConfig;
 use crate::graphics::{
     camera::Camera,
-    pipeline::{PipelineManager, Vertex},
+    pipeline::{InstanceData, PipelineManager, Vertex},
     light::DirectionalLight,
+    culling::{model_visibility, Aabb, ModelCullReason, ModelVisibility, DEFAULT_MODEL_DRAW_DISTANCE},
+    terrain::MAX_TERRAIN_LODS,
 };
+use crate::world::map::{MapUpdate, WorldMap};
 use wgpu::*;
 use winit::window::Window;
 use anyhow::Result;
+use std::sync::Mutex;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{info, debug};
 
 /// Maximum frames in flight (double/triple buffering)
 const MAX_FRAMES_IN_FLIGHT: u32 = 2;
 
-/// World height of the water plane. Lower valleys fill with water; the test hill
-/// (cubes at about y = 52 to 55, camera at y = 75) stays dry.
-pub const WATER_LEVEL: f32 = 45.0;
+/// Water level of the procedural fallback terrain. Real elevation uses the sea
+/// level from its metadata instead.
+pub const WATER_LEVEL: f32 = crate::graphics::terrain::PROCEDURAL_SEA_LEVEL;
+
+/// Stable handle to a model batch in the renderer. Removing a batch does not move other handles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelHandle(u64);
+
+/// Per-frame render counts for culling, LOD and draw-cost measurement.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RenderStats {
+    pub terrain_tiles_loaded: usize,
+    pub terrain_tiles_drawn: usize,
+    pub terrain_tiles_culled: usize,
+    pub terrain_lods: [usize; MAX_TERRAIN_LODS],
+    pub terrain_uploads: usize,
+    pub terrain_draw_calls: usize,
+    pub terrain_triangles_drawn: u64,
+    pub terrain_shadow_draw_calls: usize,
+    pub terrain_shadow_triangles: u64,
+    pub model_batches: usize,
+    pub model_batches_drawn: usize,
+    pub model_batches_culled_frustum: usize,
+    pub model_batches_culled_distance: usize,
+    pub model_lods_drawn: [usize; 4],
+    pub model_opaque_draw_calls: usize,
+    pub model_blended_draw_calls: usize,
+    pub model_shadow_draw_calls: usize,
+    pub model_shadow_triangles: u64,
+    pub model_instances_drawn: usize,
+    pub model_triangles_drawn: u64,
+    pub model_blended_triangles_drawn: u64,
+    pub shadow_triangles: u64,
+}
 
 /// Main renderer struct
 pub struct Renderer {
@@ -87,13 +124,18 @@ pub struct Renderer {
     shadow_bind_group: BindGroup,
     object_shadow_pipeline: RenderPipeline,
 
+    // Default material resources shared by solid-color materials and missing glTF textures
+    default_textures: DefaultTextures,
+    material_sampler: Sampler,
+
     // Test scene objects
     test_cube_vertex_buffer: Buffer,
     test_cube_index_buffer: Buffer,
     test_cube_index_count: u32,
-    test_material_bind_group: BindGroup,
-    test_shadow_bind_group: BindGroup,
-    _test_model_buffer: Buffer,
+    test_cube_instance_buffer: Buffer,
+    test_cube_position: glam::Vec3,
+    test_cube_material: GpuMaterial,
+    object_shadow_bind_group: BindGroup,
 
     // Colored cubes for test scene
     colored_cubes: Vec<ColoredCube>,
@@ -101,6 +143,10 @@ pub struct Renderer {
     player_marker: Option<PlayerMarker>,
     // Blue box that marks the player's car
     vehicle_marker: Option<PlayerMarker>,
+
+    // Loaded model batches (glTF models and streamed chunk meshes) drawn with the PBR and shadow pipelines
+    models: HashMap<u64, ModelBatch>,
+    next_model_id: u64,
 
     // Terrain
     terrain: Option<crate::graphics::terrain::TerrainRenderer>,
@@ -115,6 +161,7 @@ pub struct Renderer {
     // Performance tracking
     pub frame_start: std::time::Instant,
     pub frame_times: Vec<f32>,
+    stats: Mutex<RenderStats>,
 }
 
 /// Simple colored cube for test scene
@@ -126,9 +173,8 @@ struct ColoredCube {
     vertex_buffer: Arc<Buffer>,
     index_buffer: Arc<Buffer>,
     index_count: u32,
-    material_bind_group: BindGroup,
-    shadow_bind_group: BindGroup,
-    _model_buffer: Buffer,
+    material: GpuMaterial,
+    instance_buffer: Buffer,
 }
 
 /// Movable box that marks the player position
@@ -137,9 +183,63 @@ struct PlayerMarker {
     vertex_buffer: Arc<Buffer>,
     index_buffer: Arc<Buffer>,
     index_count: u32,
-    material_bind_group: BindGroup,
-    shadow_bind_group: BindGroup,
-    model_buffer: Buffer,
+    material: GpuMaterial,
+    instance_buffer: Buffer,
+    /// Local transform currently stored in the instance buffer.
+    transform: glam::Mat4,
+}
+
+/// One mesh of a loaded model, uploaded to the GPU. `material` indexes the batch material list.
+#[derive(Debug)]
+struct ModelMesh {
+    vertex_buffer: Buffer,
+    index_buffer: Buffer,
+    index_count: u32,
+    material: usize,
+}
+
+/// One mesh LOD level of a model batch.
+#[derive(Debug)]
+struct ModelLodLevel {
+    meshes: Vec<ModelMesh>,
+    materials: Vec<GpuMaterial>,
+}
+
+/// A batch of instances of one model: mesh buffers are uploaded once and drawn
+/// with GPU instancing (one draw call per mesh for all instances in the batch).
+/// A batch can hold several mesh LOD levels and is culled by frustum and distance.
+#[derive(Debug)]
+struct ModelBatch {
+    lods: Vec<ModelLodLevel>,
+    instance_buffer: Buffer,
+    instance_count: u32,
+    /// CPU copy of the instance transforms, so a floating-origin rebase can shift them.
+    instances: Vec<glam::Mat4>,
+    /// Combined local render-space bounds over all instances, used for culling.
+    bounds: Aabb,
+    /// Distance thresholds for switching to the next LOD level.
+    lod_distances: Vec<f32>,
+    /// Model batches farther than this from the camera are culled.
+    draw_distance: f32,
+}
+
+/// A material bind group (group 3) with its pipeline state flags
+#[derive(Debug)]
+struct GpuMaterial {
+    bind_group: BindGroup,
+    alpha_mode: AlphaMode,
+    double_sided: bool,
+    _uniform_buffer: Buffer,
+}
+
+/// 1x1 default textures used when a material has no texture in a slot
+#[derive(Debug)]
+struct DefaultTextures {
+    albedo: TextureView,
+    normal: TextureView,
+    metallic_roughness: TextureView,
+    occlusion: TextureView,
+    emissive: TextureView,
 }
 
 /// Camera uniform buffer
@@ -179,10 +279,95 @@ pub struct GlobalUniform {
     _pad_end: f32,
 }
 
+/// Per-material uniform (group 3, binding 6). Matches MaterialUniform in pbr.frag.wgsl.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct MaterialUniform {
+    pub base_color_factor: [f32; 4],
+    pub emissive_factor: [f32; 4],
+    pub metallic_factor: f32,
+    pub roughness_factor: f32,
+    pub normal_scale: f32,
+    pub occlusion_strength: f32,
+    pub alpha_mode: u32,
+    pub alpha_cutoff: f32,
+    pub double_sided: u32,
+    pub _padding: f32,
+}
+
+impl MaterialUniform {
+    /// Build the GPU material uniform from glTF material data.
+    pub fn from_material(material: &MaterialData) -> Self {
+        Self {
+            base_color_factor: material.albedo_factor,
+            emissive_factor: [material.emissive_factor[0], material.emissive_factor[1], material.emissive_factor[2], 0.0],
+            metallic_factor: material.metallic_factor,
+            roughness_factor: material.roughness_factor,
+            normal_scale: material.normal_scale,
+            occlusion_strength: material.occlusion_strength,
+            alpha_mode: match material.alpha_mode {
+                AlphaMode::Opaque => 0,
+                AlphaMode::Mask => 1,
+                AlphaMode::Blend => 2,
+            },
+            alpha_cutoff: material.alpha_cutoff,
+            double_sided: if material.double_sided { 1 } else { 0 },
+            _padding: 0.0,
+        }
+    }
+
+    /// Default glTF material: white base color, fully metallic, fully rough.
+    pub fn default_gltf() -> Self {
+        Self {
+            base_color_factor: [1.0, 1.0, 1.0, 1.0],
+            emissive_factor: [0.0, 0.0, 0.0, 0.0],
+            metallic_factor: 1.0,
+            roughness_factor: 1.0,
+            normal_scale: 1.0,
+            occlusion_strength: 1.0,
+            alpha_mode: 0,
+            alpha_cutoff: 0.5,
+            double_sided: 0,
+            _padding: 0.0,
+        }
+    }
+
+    /// Solid-color non-metal material used by the test cubes and markers.
+    pub fn solid_color(color: [f32; 3], roughness: f32) -> Self {
+        Self {
+            base_color_factor: [color[0], color[1], color[2], 1.0],
+            emissive_factor: [0.0, 0.0, 0.0, 0.0],
+            metallic_factor: 0.0,
+            roughness_factor: roughness,
+            normal_scale: 1.0,
+            occlusion_strength: 1.0,
+            alpha_mode: 0,
+            alpha_cutoff: 0.5,
+            double_sided: 0,
+            _padding: 0.0,
+        }
+    }
+}
+
 
 impl Renderer {
-    /// Create a new renderer
+    /// Create a new renderer with the procedural terrain fallback.
     pub async fn new(window: Arc<Window>, config: &GraphicsConfig) -> Result<Self> {
+        let terrain_config = crate::graphics::terrain::TerrainConfig::default();
+        let heightmap = crate::graphics::terrain::HeightmapSampler::new(
+            terrain_config.tile_size,
+            terrain_config.height_scale,
+        );
+        Self::new_with_heightmap(window, config, heightmap).await
+    }
+
+    /// Create a new renderer with the given terrain heightmap sampler (real elevation
+    /// or procedural fallback). The water plane uses `heightmap.sea_level()`.
+    pub async fn new_with_heightmap(
+        window: Arc<Window>,
+        config: &GraphicsConfig,
+        heightmap: crate::graphics::terrain::HeightmapSampler,
+    ) -> Result<Self> {
         info!("Initializing renderer");
 
         // Disable problematic Vulkan layers (EOS overlay from Epic Games)
@@ -306,6 +491,10 @@ impl Renderer {
         // Create pipeline manager
         let pipeline_manager = PipelineManager::new(&device, surface_format, config)?;
 
+        // Default material textures and sampler (shared by solid-color materials and missing glTF texture slots)
+        let default_textures = Self::create_default_textures(&device, &queue);
+        let material_sampler = Self::create_material_sampler(&device);
+
         // Create post-processing targets and bind groups (FXAA, bloom, tonemap)
         let post_linear_sampler = Self::create_post_sampler(&device);
         let post_targets = Self::create_post_targets(&device, size.width, size.height);
@@ -341,7 +530,7 @@ impl Renderer {
             &camera_buffer,
             &light_buffer,
             &global_buffer,
-            WATER_LEVEL,
+            heightmap.sea_level(),
         );
 
 
@@ -357,25 +546,25 @@ impl Renderer {
 
         // Create terrain first so the test objects can rest on its surface
         let terrain_config = crate::graphics::terrain::TerrainConfig::default();
-        let terrain = Some(crate::graphics::terrain::TerrainRenderer::new(&device, &queue, crate::graphics::pipeline::SCENE_FORMAT, terrain_config, config.msaa_samples, &camera_buffer)?);
+        let terrain = Some(crate::graphics::terrain::TerrainRenderer::new(&device, &queue, crate::graphics::pipeline::SCENE_FORMAT, terrain_config, config.msaa_samples, &camera_buffer, heightmap)?);
         let terrain_ref = terrain.as_ref().unwrap();
 
         // Create test cube (rests on the rendered terrain mesh on the sunlit hill, slightly downhill
         // from the yellow cube so it receives the yellow cube's cast shadow on its top face)
         let test_cube_position = glam::Vec3::new(22.6, terrain_ref.ground_height(22.6, 133.9) + 1.0, 133.9);
-        let (test_cube_vertex_buffer, test_cube_index_buffer, test_cube_index_count, test_material_bind_group, test_model_buffer) =
-            Self::create_test_cube(&device, &queue, &pipeline_manager, test_cube_position)?;
+        let (test_cube_vertex_buffer, test_cube_index_buffer, test_cube_index_count, test_cube_material, test_cube_instance_buffer) =
+            Self::create_test_cube(&device, &pipeline_manager, &default_textures, &material_sampler, test_cube_position)?;
 
         // Create colored cubes, each resting on the rendered terrain surface
-        let colored_cubes = Self::create_colored_cubes(&device, &queue, &pipeline_manager, terrain_ref)?;
+        let colored_cubes = Self::create_colored_cubes(&device, &pipeline_manager, &default_textures, &material_sampler, terrain_ref)?;
 
         // Movable markers: orange for the player, blue for the player's car
-        let player_marker = Some(Self::create_marker(&device, &queue, &pipeline_manager, terrain_ref, [1.0, 0.45, 0.05])?);
-        let vehicle_marker = Some(Self::create_marker(&device, &queue, &pipeline_manager, terrain_ref, [0.1, 0.35, 0.9])?);
+        let player_marker = Some(Self::create_marker(&device, &pipeline_manager, &default_textures, &material_sampler, [1.0, 0.45, 0.05])?);
+        let vehicle_marker = Some(Self::create_marker(&device, &pipeline_manager, &default_textures, &material_sampler, [0.1, 0.35, 0.9])?);
 
         // Objects write depth into the same sun shadow map as the terrain
         let object_shadow_pipeline = Self::create_object_shadow_pipeline(&device, &terrain_ref.object_shadow_layout);
-        let test_shadow_bind_group = Self::create_object_shadow_bind_group(&device, &terrain_ref.object_shadow_layout, &terrain_ref.shadow_uniform_buffer, &test_model_buffer);
+        let object_shadow_bind_group = Self::create_object_shadow_bind_group(&device, &terrain_ref.object_shadow_layout, &terrain_ref.shadow_uniform_buffer);
         // PBR objects sample the real terrain shadow map when receiving shadows (group 4)
         let shadow_bind_group = {
             let terrain = terrain.as_ref().unwrap();
@@ -426,21 +615,27 @@ impl Renderer {
             shadow_bind_group,
             object_shadow_pipeline,
             inv_view_proj_buffer,
+            default_textures,
+            material_sampler,
             test_cube_vertex_buffer,
             test_cube_index_buffer,
             test_cube_index_count,
-            test_material_bind_group,
-            test_shadow_bind_group,
-            _test_model_buffer: test_model_buffer,
+            test_cube_instance_buffer,
+            test_cube_position,
+            test_cube_material,
+            object_shadow_bind_group,
             colored_cubes,
             player_marker,
             vehicle_marker,
+            models: HashMap::new(),
+            next_model_id: 1,
             terrain,
             water,
             wireframe: false,
             show_bounds: false,
             frame_start: std::time::Instant::now(),
             frame_times: Vec::with_capacity(120),
+            stats: Mutex::new(RenderStats::default()),
         })
     }
 
@@ -701,19 +896,18 @@ impl Renderer {
         })
     }
 
-    /// Bind group for an object shadow draw: the shared sun shadow matrix plus this object's model matrix
+    /// Bind group for object shadow draws: the shared sun shadow matrix (group 0).
+    /// Object transforms come from per-instance vertex buffers.
     fn create_object_shadow_bind_group(
         device: &Arc<Device>,
         layout: &BindGroupLayout,
         shadow_buffer: &Buffer,
-        model_buffer: &Buffer,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("Object Shadow Bind Group"),
             layout,
             entries: &[
                 BindGroupEntry { binding: 0, resource: shadow_buffer.as_entire_binding() },
-                BindGroupEntry { binding: 1, resource: model_buffer.as_entire_binding() },
             ],
         })
     }
@@ -738,7 +932,7 @@ impl Renderer {
             vertex: VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Vertex::desc()],
+                buffers: &[Vertex::desc(), InstanceData::desc()],
                 compilation_options: Default::default(),
             },
             fragment: None,
@@ -768,8 +962,8 @@ impl Renderer {
         })
     }
 
-    /// Create test cube vertex/index buffers and material
-    fn create_test_cube(device: &Arc<Device>, queue: &Queue, pipeline_manager: &PipelineManager, position: glam::Vec3) -> Result<(Buffer, Buffer, u32, BindGroup, Buffer)> {
+    /// Create test cube vertex/index buffers, material and one-instance buffer
+    fn create_test_cube(device: &Arc<Device>, pipeline_manager: &PipelineManager, defaults: &DefaultTextures, sampler: &Sampler, position: glam::Vec3) -> Result<(Buffer, Buffer, u32, GpuMaterial, Buffer)> {
         use wgpu::util::DeviceExt;
 
         // Create a simple test cube
@@ -827,15 +1021,15 @@ impl Renderer {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        // Create a simple material (white) and keep the model matrix buffer for the shadow pass
-        let model_buffer = Self::create_model_buffer(device, position);
-        let material_bind_group = Self::create_test_material_bind_group(device, queue, pipeline_manager, &model_buffer)?;
+        // White non-metal material; the cube transform lives in a one-instance vertex buffer
+        let material = Self::create_solid_material(device, pipeline_manager, defaults, sampler, [1.0, 1.0, 1.0], 0.55, "Test Cube Material")?;
+        let instance_buffer = Self::create_instance_buffer(device, &[glam::Mat4::from_translation(position)], "Test Cube Instance Buffer");
 
-        Ok((vertex_buffer, index_buffer, indices.len() as u32, material_bind_group, model_buffer))
+        Ok((vertex_buffer, index_buffer, indices.len() as u32, material, instance_buffer))
     }
 
     /// Create colored cubes for test scene
-    fn create_colored_cubes(device: &Arc<Device>, queue: &Queue, pipeline_manager: &PipelineManager, terrain: &crate::graphics::terrain::TerrainRenderer) -> Result<Vec<ColoredCube>> {
+    fn create_colored_cubes(device: &Arc<Device>, pipeline_manager: &PipelineManager, defaults: &DefaultTextures, sampler: &Sampler, terrain: &crate::graphics::terrain::TerrainRenderer) -> Result<Vec<ColoredCube>> {
         use wgpu::util::DeviceExt;
 
         // Cube vertices (same for all cubes)
@@ -913,10 +1107,8 @@ impl Renderer {
         let index_buffer = Arc::new(index_buffer);
 
         for (position, color) in cube_data {
-            // One model matrix buffer per cube, shared by the PBR material and the shadow pass
-            let model_buffer = Self::create_model_buffer(device, position);
-            let material_bind_group = Self::create_colored_material_bind_group(device, queue, pipeline_manager, color, &model_buffer)?;
-            let shadow_bind_group = Self::create_object_shadow_bind_group(device, &terrain.object_shadow_layout, &terrain.shadow_uniform_buffer, &model_buffer);
+            let material = Self::create_solid_material(device, pipeline_manager, defaults, sampler, color, 0.55, "Colored Cube Material")?;
+            let instance_buffer = Self::create_instance_buffer(device, &[glam::Mat4::from_translation(position)], "Colored Cube Instance Buffer");
 
             cubes.push(ColoredCube {
                 position,
@@ -924,21 +1116,20 @@ impl Renderer {
                 vertex_buffer: vertex_buffer.clone(),
                 index_buffer: index_buffer.clone(),
                 index_count,
-                material_bind_group,
-                shadow_bind_group,
-                _model_buffer: model_buffer,
+                material,
+                instance_buffer,
             });
         }
 
         Ok(cubes)
     }
 
-    /// Create a movable marker box with its own model buffer
+    /// Create a movable marker box with its own instance buffer
     fn create_marker(
         device: &Arc<Device>,
-        queue: &Queue,
         pipeline_manager: &PipelineManager,
-        terrain: &crate::graphics::terrain::TerrainRenderer,
+        defaults: &DefaultTextures,
+        sampler: &Sampler,
         color: [f32; 3],
     ) -> Result<PlayerMarker> {
         use wgpu::util::DeviceExt;
@@ -983,60 +1174,270 @@ impl Renderer {
             contents: bytemuck::cast_slice(&indices),
             usage: wgpu::BufferUsages::INDEX,
         }));
-        let model_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Player Marker Model Buffer"),
-            contents: bytemuck::cast_slice(&glam::Mat4::IDENTITY.to_cols_array_2d()),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let material_bind_group = Self::create_colored_material_bind_group(device, queue, pipeline_manager, color, &model_buffer)?;
-        let shadow_bind_group = Self::create_object_shadow_bind_group(device, &terrain.object_shadow_layout, &terrain.shadow_uniform_buffer, &model_buffer);
+        let instance_buffer = Self::create_instance_buffer(device, &[glam::Mat4::IDENTITY], "Player Marker Instance Buffer");
+        let material = Self::create_solid_material(device, pipeline_manager, defaults, sampler, color, 0.55, "Marker Material")?;
 
         Ok(PlayerMarker {
             vertex_buffer,
             index_buffer,
             index_count: indices.len() as u32,
-            material_bind_group,
-            shadow_bind_group,
-            model_buffer,
+            material,
+            instance_buffer,
+            transform: glam::Mat4::IDENTITY,
         })
     }
 
-    /// Move the player marker to `center` (world position of the marker center)
+    /// Move the player marker to `center` (local position of the marker center)
     pub fn set_player_marker(&mut self, center: glam::Vec3) {
-        let Some(marker) = &self.player_marker else { return };
+        let Some(marker) = &mut self.player_marker else { return };
         // Box is 0.7 x 1.8 x 0.7 m (the character capsule is about 1.8 m tall)
         let model = glam::Mat4::from_translation(center) * glam::Mat4::from_scale(glam::Vec3::new(0.35, 0.9, 0.35));
-        self.queue.write_buffer(&marker.model_buffer, 0, bytemuck::bytes_of(&model.to_cols_array_2d()));
+        marker.transform = model;
+        let instance = InstanceData::from_matrix(model);
+        self.queue.write_buffer(&marker.instance_buffer, 0, bytemuck::bytes_of(&instance));
     }
 
-    /// Move and turn the car marker: `center` is the chassis center, `rotation` the car rotation
+    /// Move and turn the car marker: `center` is the local chassis center, `rotation` the car rotation
     pub fn set_vehicle_marker(&mut self, center: glam::Vec3, rotation: glam::Quat) {
-        let Some(marker) = &self.vehicle_marker else { return };
+        let Some(marker) = &mut self.vehicle_marker else { return };
         // Car box is 2.4 x 1.0 x 4.0 m, same size as the chassis collider
         let model = glam::Mat4::from_rotation_translation(rotation, center) * glam::Mat4::from_scale(glam::Vec3::new(1.2, 0.5, 2.0));
-        self.queue.write_buffer(&marker.model_buffer, 0, bytemuck::bytes_of(&model.to_cols_array_2d()));
+        marker.transform = model;
+        let instance = InstanceData::from_matrix(model);
+        self.queue.write_buffer(&marker.instance_buffer, 0, bytemuck::bytes_of(&instance));
     }
 
-    /// Create a model matrix uniform buffer for an object at `position`
-    fn create_model_buffer(device: &Arc<Device>, position: glam::Vec3) -> Buffer {
+    /// Shift all rendered local positions by `-shift` after a floating-origin rebase.
+    /// `shift` is the origin change (new origin minus old origin): camera, test cubes,
+    /// markers and every model instance move into the new local frame. Terrain tiles
+    /// apply the origin in their vertex shader, and the water plane is always local.
+    pub fn rebase_origin(&mut self, shift: glam::Vec3) {
+        if shift == glam::Vec3::ZERO {
+            return;
+        }
+        let translate = glam::Mat4::from_translation(-shift);
+        self.camera.position -= shift;
+
+        self.test_cube_position -= shift;
+        let instance = InstanceData::from_matrix(glam::Mat4::from_translation(self.test_cube_position));
+        self.queue.write_buffer(&self.test_cube_instance_buffer, 0, bytemuck::bytes_of(&instance));
+
+        for cube in &mut self.colored_cubes {
+            cube.position -= shift;
+            let instance = InstanceData::from_matrix(glam::Mat4::from_translation(cube.position));
+            self.queue.write_buffer(&cube.instance_buffer, 0, bytemuck::bytes_of(&instance));
+        }
+
+        for marker in [&mut self.player_marker, &mut self.vehicle_marker].into_iter().flatten() {
+            marker.transform = translate * marker.transform;
+            let instance = InstanceData::from_matrix(marker.transform);
+            self.queue.write_buffer(&marker.instance_buffer, 0, bytemuck::bytes_of(&instance));
+        }
+
+        let translation = translate.w_axis.truncate();
+        for batch in self.models.values_mut() {
+            for transform in &mut batch.instances {
+                *transform = translate * *transform;
+            }
+            let data: Vec<InstanceData> = batch.instances.iter().map(|&m| InstanceData::from_matrix(m)).collect();
+            self.queue.write_buffer(&batch.instance_buffer, 0, bytemuck::cast_slice(&data));
+            batch.bounds = batch.bounds.translated(translation);
+        }
+    }
+
+    /// Surface height of the rendered terrain mesh at (x, z)
+    pub fn ground_height(&self, x: f32, z: f32) -> f32 {
+        self.terrain.as_ref().map(|t| t.ground_height(x, z)).unwrap_or(0.0)
+    }
+
+    /// Copy loaded chunk data from a map update into terrain and water rendering.
+    /// Terrain tiles rebuild from the changed chunks and water uses their water levels.
+    pub fn apply_map_update(&mut self, update: &MapUpdate, map: &WorldMap) {
+        if let Some(terrain) = self.terrain.as_mut() {
+            terrain.apply_map_update(update, map);
+        }
+        self.water.apply_map_update(update, map);
+    }
+
+    /// Loaded chunks currently used by terrain and water rendering.
+    pub fn chunk_render_counts(&self) -> (usize, usize) {
+        (
+            self.terrain.as_ref().map(|t| t.loaded_chunk_count()).unwrap_or(0),
+            self.water.chunk_count(),
+        )
+    }
+
+    /// Upload a loaded model and draw it with the PBR and sun shadow pipelines.
+    /// `transform` places the model in the world. Returns a handle for later removal.
+    pub fn add_model(&mut self, model: &ModelAsset, asset_manager: &AssetManager, transform: glam::Mat4) -> Result<ModelHandle> {
+        self.add_model_instanced(model, asset_manager, std::slice::from_ref(&transform))
+    }
+
+    /// Upload a loaded model once and draw one GPU-instanced copy per transform.
+    /// Mesh buffers are shared by all instances; each mesh is drawn with one instanced draw call.
+    pub fn add_model_instanced(
+        &mut self,
+        model: &ModelAsset,
+        asset_manager: &AssetManager,
+        transforms: &[glam::Mat4],
+    ) -> Result<ModelHandle> {
+        self.add_model_instanced_lod(
+            &[model],
+            &[],
+            DEFAULT_MODEL_DRAW_DISTANCE,
+            asset_manager,
+            transforms,
+        )
+    }
+
+    /// Upload a model with one or more mesh LOD levels. Level 0 is the full mesh;
+    /// `lod_distances[i]` is the distance where the batch switches to level `i + 1`.
+    /// Batches are frustum- and distance-culled using their combined instance bounds.
+    pub fn add_model_instanced_lod(
+        &mut self,
+        lods: &[&ModelAsset],
+        lod_distances: &[f32],
+        draw_distance: f32,
+        asset_manager: &AssetManager,
+        transforms: &[glam::Mat4],
+    ) -> Result<ModelHandle> {
+        if lods.is_empty() {
+            return Err(anyhow::anyhow!("Model has no LOD levels"));
+        }
+        if transforms.is_empty() {
+            return Err(anyhow::anyhow!("Model has no instances"));
+        }
+
+        let mut levels = Vec::new();
+        let mut local_bounds: Option<Aabb> = None;
+        for model in lods {
+            let level = self.upload_model_lod(model, asset_manager)?;
+            if level.meshes.is_empty() {
+                continue;
+            }
+            let model_bounds = Aabb::from_points(
+                model
+                    .meshes
+                    .iter()
+                    .filter(|mesh| !mesh.vertices.is_empty() && !mesh.indices.is_empty())
+                    .flat_map(|mesh| [mesh.bounds.0, mesh.bounds.1]),
+            );
+            local_bounds = Some(match local_bounds {
+                Some(bounds) => bounds.union(&model_bounds),
+                None => model_bounds,
+            });
+            levels.push(level);
+        }
+        if levels.is_empty() {
+            return Err(anyhow::anyhow!("Model has no drawable meshes"));
+        }
+
+        let local_bounds = local_bounds.unwrap_or_else(|| Aabb::new(glam::Vec3::ZERO, glam::Vec3::ZERO));
+        let bounds = Self::bounds_for_instances(&local_bounds, transforms);
+        let instance_buffer = Self::create_instance_buffer(&self.device, transforms, "Model Instance Buffer");
+
+        let id = self.next_model_id;
+        self.next_model_id += 1;
+        let handle = ModelHandle(id);
+        self.models.insert(id, ModelBatch {
+            lods: levels,
+            instance_buffer,
+            instance_count: transforms.len() as u32,
+            instances: transforms.to_vec(),
+            bounds,
+            lod_distances: lod_distances.to_vec(),
+            draw_distance: draw_distance.max(0.0),
+        });
+        Ok(handle)
+    }
+
+    fn bounds_for_instances(local_bounds: &Aabb, instances: &[glam::Mat4]) -> Aabb {
+        let mut bounds = Aabb::new(glam::Vec3::splat(f32::INFINITY), glam::Vec3::splat(f32::NEG_INFINITY));
+        for transform in instances {
+            bounds = bounds.union(&local_bounds.transformed(transform));
+        }
+        bounds
+    }
+
+    /// Upload one LOD level's materials and mesh buffers.
+    fn upload_model_lod(&self, model: &ModelAsset, asset_manager: &AssetManager) -> Result<ModelLodLevel> {
         use wgpu::util::DeviceExt;
-        let model = glam::Mat4::from_translation(position);
+        let mut materials = Vec::with_capacity(model.materials.len() + 1);
+        for material in &model.materials {
+            materials.push(self.create_gltf_material(material, asset_manager)?);
+        }
+        let fallback_material = materials.len();
+        materials.push(self.create_default_material()?);
+
+        let mut meshes = Vec::with_capacity(model.meshes.len());
+        for mesh in &model.meshes {
+            if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+                continue;
+            }
+            let vertex_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Model Vertex Buffer"),
+                contents: bytemuck::cast_slice(&mesh.vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let index_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Model Index Buffer"),
+                contents: bytemuck::cast_slice(&mesh.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            let material = mesh
+                .material_index
+                .filter(|&index| index < model.materials.len())
+                .unwrap_or(fallback_material);
+            meshes.push(ModelMesh {
+                vertex_buffer,
+                index_buffer,
+                index_count: mesh.indices.len() as u32,
+                material,
+            });
+        }
+        Ok(ModelLodLevel { meshes, materials })
+    }
+
+    /// Remove a model batch and release its vertex buffers, instance buffer and material bind groups.
+    pub fn remove_model(&mut self, handle: ModelHandle) -> bool {
+        self.models.remove(&handle.0).is_some()
+    }
+
+    /// Number of model batches currently loaded in the renderer.
+    pub fn model_count(&self) -> usize {
+        self.models.len()
+    }
+
+    /// Render statistics from the last `render_scene` call.
+    pub fn frame_stats(&self) -> RenderStats {
+        *self.stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn with_stats(&self, update: impl FnOnce(&mut RenderStats)) {
+        let mut stats = self.stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        update(&mut stats);
+    }
+
+    /// Create a per-instance vertex buffer holding one model matrix per instance.
+    fn create_instance_buffer(device: &Arc<Device>, transforms: &[glam::Mat4], label: &str) -> Buffer {
+        use wgpu::util::DeviceExt;
+        let instances: Vec<InstanceData> = transforms.iter().map(|&m| InstanceData::from_matrix(m)).collect();
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Model Matrix Buffer"),
-            contents: bytemuck::cast_slice(&model.to_cols_array_2d()),
-            usage: wgpu::BufferUsages::UNIFORM,
+            label: Some(label),
+            contents: bytemuck::cast_slice(&instances),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         })
     }
 
-    /// Create a 1x1 solid-color sRGB texture and return its view (for test cube materials)
-    fn create_solid_texture(device: &Arc<Device>, queue: &Queue, label: &str, rgba: [u8; 4]) -> TextureView {
+    /// Create a 1x1 texture with the given format and return its view.
+    fn create_solid_texture(device: &Arc<Device>, queue: &Queue, label: &str, rgba: [u8; 4], format: TextureFormat) -> TextureView {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -1054,56 +1455,121 @@ impl Renderer {
         texture.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
-    /// Create a test material bind group (white)
-    fn create_test_material_bind_group(device: &Arc<Device>, queue: &Queue, pipeline_manager: &PipelineManager, model_buffer: &Buffer) -> Result<BindGroup> {
-        let albedo = Self::create_solid_texture(device, queue, "Test White Albedo", [255, 255, 255, 255]);
-        Self::create_cube_material_bind_group(device, queue, pipeline_manager, &albedo, model_buffer, "Test Material Bind Group")
+    /// Default 1x1 textures for material slots without a texture.
+    /// Albedo is sRGB; normal, metallic-roughness, occlusion and emissive are linear data.
+    fn create_default_textures(device: &Arc<Device>, queue: &Queue) -> DefaultTextures {
+        DefaultTextures {
+            albedo: Self::create_solid_texture(device, queue, "Default Albedo", [255, 255, 255, 255], TextureFormat::Rgba8UnormSrgb),
+            normal: Self::create_solid_texture(device, queue, "Default Normal", [128, 128, 255, 255], TextureFormat::Rgba8Unorm),
+            metallic_roughness: Self::create_solid_texture(device, queue, "Default Metallic-Roughness", [255, 255, 255, 255], TextureFormat::Rgba8Unorm),
+            occlusion: Self::create_solid_texture(device, queue, "Default Occlusion", [255, 255, 255, 255], TextureFormat::Rgba8Unorm),
+            emissive: Self::create_solid_texture(device, queue, "Default Emissive", [255, 255, 255, 255], TextureFormat::Rgba8Unorm),
+        }
     }
 
-    /// Create a colored material bind group
-    fn create_colored_material_bind_group(device: &Arc<Device>, queue: &Queue, pipeline_manager: &PipelineManager, color: [f32; 3], model_buffer: &Buffer) -> Result<BindGroup> {
-        let albedo = Self::create_solid_texture(
-            device, queue, "Colored Albedo",
-            [(color[0] * 255.0) as u8, (color[1] * 255.0) as u8, (color[2] * 255.0) as u8, 255],
-        );
-        Self::create_cube_material_bind_group(device, queue, pipeline_manager, &albedo, model_buffer, "Colored Material Bind Group")
-    }
-
-    /// Material bind group for a test cube: solid albedo, flat normal, matte non-metal, full AO, black emissive.
-    /// The textures are Rgba8UnormSrgb, so the values are decoded to linear before sampling:
-    /// normal (188, 188, 255) -> ~(0.5, 0.5, 1.0) = flat tangent-space normal
-    /// metallic_roughness (0, 194, 0) -> metallic 0, roughness ~0.55
-    fn create_cube_material_bind_group(device: &Arc<Device>, queue: &Queue, pipeline_manager: &PipelineManager, albedo: &TextureView, model_buffer: &Buffer, label: &str) -> Result<BindGroup> {
-        let normal = Self::create_solid_texture(device, queue, "Flat Normal Texture", [188, 188, 255, 255]);
-        let metallic_roughness = Self::create_solid_texture(device, queue, "Matte Non-Metal Texture", [0, 194, 0, 255]);
-        let occlusion = Self::create_solid_texture(device, queue, "Occlusion Texture", [255, 255, 255, 255]);
-        let emissive = Self::create_solid_texture(device, queue, "Black Emissive Texture", [0, 0, 0, 255]);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Cube Material Sampler"),
+    /// Shared sampler for material textures: repeat, trilinear filtering with mipmaps.
+    fn create_material_sampler(device: &Arc<Device>) -> Sampler {
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Material Sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
             address_mode_w: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 16,
             ..Default::default()
-        });
+        })
+    }
 
+    /// Build a material bind group from a uniform and five texture views.
+    fn create_material_bind_group(
+        device: &Arc<Device>,
+        pipeline_manager: &PipelineManager,
+        sampler: &Sampler,
+        uniform: &MaterialUniform,
+        textures: [&TextureView; 5],
+        alpha_mode: AlphaMode,
+        double_sided: bool,
+        label: &str,
+    ) -> Result<GpuMaterial> {
+        use wgpu::util::DeviceExt;
+        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Material Uniform Buffer"),
+            contents: bytemuck::bytes_of(uniform),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &pipeline_manager.material_bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(albedo) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&normal) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&metallic_roughness) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&occlusion) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&emissive) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&sampler) },
-                wgpu::BindGroupEntry { binding: 6, resource: model_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(textures[0]) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(textures[1]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(textures[2]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(textures[3]) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(textures[4]) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(sampler) },
+                wgpu::BindGroupEntry { binding: 6, resource: uniform_buffer.as_entire_binding() },
             ],
         });
+        Ok(GpuMaterial { bind_group, alpha_mode, double_sided, _uniform_buffer: uniform_buffer })
+    }
 
-        Ok(bind_group)
+    /// Solid-color material that uses the default textures and material factors.
+    fn create_solid_material(
+        device: &Arc<Device>,
+        pipeline_manager: &PipelineManager,
+        defaults: &DefaultTextures,
+        sampler: &Sampler,
+        color: [f32; 3],
+        roughness: f32,
+        label: &str,
+    ) -> Result<GpuMaterial> {
+        let uniform = MaterialUniform::solid_color(color, roughness);
+        let textures = [&defaults.albedo, &defaults.normal, &defaults.metallic_roughness, &defaults.occlusion, &defaults.emissive];
+        Self::create_material_bind_group(device, pipeline_manager, sampler, &uniform, textures, AlphaMode::Opaque, false, label)
+    }
+
+    /// Fallback material for glTF primitives without a material.
+    fn create_default_material(&self) -> Result<GpuMaterial> {
+        let uniform = MaterialUniform::default_gltf();
+        let textures = [
+            &self.default_textures.albedo,
+            &self.default_textures.normal,
+            &self.default_textures.metallic_roughness,
+            &self.default_textures.occlusion,
+            &self.default_textures.emissive,
+        ];
+        Self::create_material_bind_group(
+            &self.device,
+            &self.pipeline_manager,
+            &self.material_sampler,
+            &uniform,
+            textures,
+            AlphaMode::Opaque,
+            false,
+            "Default glTF Material",
+        )
+    }
+
+    /// Material bind group for a glTF material: its own textures and factors.
+    fn create_gltf_material(&self, material: &MaterialData, asset_manager: &AssetManager) -> Result<GpuMaterial> {
+        let albedo = material.albedo_texture.and_then(|h| asset_manager.get(h)).map(|t| &t.view).unwrap_or(&self.default_textures.albedo);
+        let normal = material.normal_texture.and_then(|h| asset_manager.get(h)).map(|t| &t.view).unwrap_or(&self.default_textures.normal);
+        let metallic_roughness = material.metallic_roughness_texture.and_then(|h| asset_manager.get(h)).map(|t| &t.view).unwrap_or(&self.default_textures.metallic_roughness);
+        let occlusion = material.occlusion_texture.and_then(|h| asset_manager.get(h)).map(|t| &t.view).unwrap_or(&self.default_textures.occlusion);
+        let emissive = material.emissive_texture.and_then(|h| asset_manager.get(h)).map(|t| &t.view).unwrap_or(&self.default_textures.emissive);
+        let uniform = MaterialUniform::from_material(material);
+        Self::create_material_bind_group(
+            &self.device,
+            &self.pipeline_manager,
+            &self.material_sampler,
+            &uniform,
+            [albedo, normal, metallic_roughness, occlusion, emissive],
+            material.alpha_mode,
+            material.double_sided,
+            &format!("glTF Material: {}", material.name),
+        )
     }
 
 
@@ -1141,13 +1607,25 @@ impl Renderer {
         }
     }
 
-    /// Render the scene
-    pub fn render_scene(&mut self, frame: &Frame, time: &crate::engine::time::Time) -> Result<()> {
+    /// Render the scene. `world_origin` is the absolute position of local (0, 0, 0)
+    /// (the floating-origin offset), used for terrain tile streaming and water phases.
+    pub fn render_scene(&mut self, frame: &Frame, time: &crate::engine::time::Time, world_origin: glam::Vec3) -> Result<()> {
+        // Reset per-frame stats and record loaded model batch count.
+        let mut frame_stats = RenderStats::default();
+        frame_stats.model_batches = self.models.len();
+        *self.stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = frame_stats;
+
         // Update terrain
         if let Some(terrain) = &mut self.terrain {
-            terrain.update(&self.camera, &self.queue);
+            terrain.update(&self.camera, &self.queue, world_origin);
             // Upload new or changed tile meshes to the GPU
             terrain.upload_tiles(&self.device);
+            let terrain_stats = terrain.stats();
+            self.with_stats(|stats| {
+                stats.terrain_tiles_loaded = terrain_stats.loaded_tiles;
+                stats.terrain_lods = terrain_stats.lod_counts;
+                stats.terrain_uploads = terrain_stats.uploads;
+            });
         }
 
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor {
@@ -1156,7 +1634,7 @@ impl Renderer {
 
         // Update uniforms
         self.update_uniforms(time);
-        self.water.update(&self.camera, time, &self.queue);
+        self.water.update(&self.device, &self.camera, time, &self.queue, world_origin);
 
         // Render passes
         self.render_shadow_pass(&mut encoder)?;
@@ -1193,7 +1671,13 @@ impl Renderer {
             occlusion_query_set: None,
         });
 
-        terrain.render(&mut render_pass, self.wireframe);
+        let stats = terrain.render(&mut render_pass, self.wireframe);
+        self.with_stats(|frame_stats| {
+            frame_stats.terrain_tiles_drawn = stats.tiles_drawn;
+            frame_stats.terrain_tiles_culled = stats.tiles_culled;
+            frame_stats.terrain_draw_calls = stats.draw_calls;
+            frame_stats.terrain_triangles_drawn = stats.triangles_drawn;
+        });
 
         Ok(())
     }
@@ -1238,44 +1722,87 @@ impl Renderer {
     }
 
     fn render_shadow_pass(&mut self, encoder: &mut CommandEncoder) -> Result<()> {
-        // Single-cascade sun shadow: fit the box around the camera, then render
+        // Single sun shadow map: fit the box around the camera, then render
         // terrain and object depth from the light's point of view into the same map.
-        if let Some(terrain) = &self.terrain {
-            terrain.update_shadow(&self.queue, &self.camera, &self.directional_light);
-            let pipeline = &self.object_shadow_pipeline;
-            let test_cube_vertex_buffer = &self.test_cube_vertex_buffer;
-            let test_cube_index_buffer = &self.test_cube_index_buffer;
-            let test_cube_index_count = self.test_cube_index_count;
-            let test_shadow_bind_group = &self.test_shadow_bind_group;
-            let colored_cubes = &self.colored_cubes;
-            let player_marker = &self.player_marker;
-            let vehicle_marker = &self.vehicle_marker;
-            terrain.render_shadow(encoder, |pass| {
-                pass.set_pipeline(pipeline);
-
-                // White test cube at the origin
-                pass.set_bind_group(0, test_shadow_bind_group, &[]);
-                pass.set_vertex_buffer(0, test_cube_vertex_buffer.slice(..));
-                pass.set_index_buffer(test_cube_index_buffer.slice(..), IndexFormat::Uint32);
-                pass.draw_indexed(0..test_cube_index_count, 0, 0..1);
-
-                // Colored cubes
-                for cube in colored_cubes {
-                    pass.set_bind_group(0, &cube.shadow_bind_group, &[]);
-                    pass.set_vertex_buffer(0, cube.vertex_buffer.slice(..));
-                    pass.set_index_buffer(cube.index_buffer.slice(..), IndexFormat::Uint32);
-                    pass.draw_indexed(0..cube.index_count, 0, 0..1);
-                }
-
-                // Player and car markers
-                for marker in [player_marker, vehicle_marker].into_iter().flatten() {
-                    pass.set_bind_group(0, &marker.shadow_bind_group, &[]);
-                    pass.set_vertex_buffer(0, marker.vertex_buffer.slice(..));
-                    pass.set_index_buffer(marker.index_buffer.slice(..), IndexFormat::Uint32);
-                    pass.draw_indexed(0..marker.index_count, 0, 0..1);
-                }
-            });
+        if self.terrain.is_none() {
+            return Ok(());
         }
+        if let Some(terrain) = &mut self.terrain {
+            terrain.update_shadow(&self.queue, &self.camera, &self.directional_light);
+        }
+        let Some(terrain) = &self.terrain else {
+            return Ok(());
+        };
+        let planes = self.camera.frustum_planes();
+        let camera_pos = self.camera.position;
+        let stats_cell = &self.stats;
+        let models = &self.models;
+        let pipeline = &self.object_shadow_pipeline;
+        let object_shadow_bind_group = &self.object_shadow_bind_group;
+        let test_cube_vertex_buffer = &self.test_cube_vertex_buffer;
+        let test_cube_index_buffer = &self.test_cube_index_buffer;
+        let test_cube_instance_buffer = &self.test_cube_instance_buffer;
+        let test_cube_index_count = self.test_cube_index_count;
+        let colored_cubes = &self.colored_cubes;
+        let player_marker = &self.player_marker;
+        let vehicle_marker = &self.vehicle_marker;
+        let terrain_stats = terrain.render_shadow(encoder, |pass| {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, object_shadow_bind_group, &[]);
+
+            // White test cube
+            pass.set_vertex_buffer(0, test_cube_vertex_buffer.slice(..));
+            pass.set_vertex_buffer(1, test_cube_instance_buffer.slice(..));
+            pass.set_index_buffer(test_cube_index_buffer.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(0..test_cube_index_count, 0, 0..1);
+
+            // Colored cubes
+            for cube in colored_cubes {
+                pass.set_vertex_buffer(0, cube.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, cube.instance_buffer.slice(..));
+                pass.set_index_buffer(cube.index_buffer.slice(..), IndexFormat::Uint32);
+                pass.draw_indexed(0..cube.index_count, 0, 0..1);
+            }
+
+            // Player and car markers
+            for marker in [player_marker, vehicle_marker].into_iter().flatten() {
+                pass.set_vertex_buffer(0, marker.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, marker.instance_buffer.slice(..));
+                pass.set_index_buffer(marker.index_buffer.slice(..), IndexFormat::Uint32);
+                pass.draw_indexed(0..marker.index_count, 0, 0..1);
+            }
+
+            // Visible model batches at their selected LOD (one instanced draw per mesh)
+            let mut stats = stats_cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            for model in models.values() {
+                let ModelVisibility::Visible { lod, .. } = model_visibility(
+                    &model.bounds,
+                    &planes,
+                    camera_pos,
+                    model.draw_distance,
+                    &model.lod_distances,
+                ) else {
+                    continue;
+                };
+                let lod = lod.min(model.lods.len().saturating_sub(1));
+                let Some(level) = model.lods.get(lod) else { continue; };
+                for mesh in &level.meshes {
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, model.instance_buffer.slice(..));
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..model.instance_count);
+                    let triangles = (mesh.index_count as u64 / 3) * model.instance_count as u64;
+                    stats.model_shadow_draw_calls += 1;
+                    stats.model_shadow_triangles += triangles;
+                    stats.shadow_triangles += triangles;
+                }
+            }
+        });
+        self.with_stats(|stats| {
+            stats.terrain_shadow_draw_calls = terrain_stats.draw_calls;
+            stats.terrain_shadow_triangles = terrain_stats.triangles_drawn;
+            stats.shadow_triangles += terrain_stats.triangles_drawn;
+        });
         Ok(())
     }
 
@@ -1298,48 +1825,185 @@ impl Renderer {
             occlusion_query_set: None,
         });
 
-        // Set wireframe mode if enabled
-        if self.wireframe {
-            render_pass.set_pipeline(&self.pipeline_manager.wireframe_pipeline);
-        } else {
-            render_pass.set_pipeline(&self.pipeline_manager.pbr_pipeline);
-        }
-
         render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
         render_pass.set_bind_group(1, &self.light_bind_group, &[]);
         render_pass.set_bind_group(2, &self.global_bind_group, &[]);
         render_pass.set_bind_group(4, &self.shadow_bind_group, &[]);
 
-        // Draw test cube
-        self.draw_test_cube(&mut render_pass)?;
+        // Draw cubes, markers and loaded glTF models
+        self.draw_objects(&mut render_pass)?;
 
         Ok(())
     }
 
-    fn draw_test_cube(&self, render_pass: &mut RenderPass<'_>) -> Result<()> {
-        // Draw test cube at origin
-        render_pass.set_vertex_buffer(0, self.test_cube_vertex_buffer.slice(..));
-        render_pass.set_index_buffer(self.test_cube_index_buffer.slice(..), IndexFormat::Uint32);
-        render_pass.set_bind_group(3, &self.test_material_bind_group, &[]);
-        render_pass.draw_indexed(0..self.test_cube_index_count, 0, 0..1);
+    fn draw_objects(&self, render_pass: &mut RenderPass<'_>) -> Result<()> {
+        let wireframe = self.wireframe;
 
-        // Draw colored cubes
+        // Test cube
+        self.draw_mesh(
+            render_pass,
+            &self.test_cube_vertex_buffer,
+            &self.test_cube_instance_buffer,
+            &self.test_cube_index_buffer,
+            self.test_cube_index_count,
+            1,
+            &self.test_cube_material,
+            wireframe,
+        );
+
+        // Colored cubes
         for cube in &self.colored_cubes {
-            render_pass.set_vertex_buffer(0, cube.vertex_buffer.slice(..));
-            render_pass.set_index_buffer(cube.index_buffer.slice(..), IndexFormat::Uint32);
-            render_pass.set_bind_group(3, &cube.material_bind_group, &[]);
-            render_pass.draw_indexed(0..cube.index_count, 0, 0..1);
+            self.draw_mesh(
+                render_pass,
+                &cube.vertex_buffer,
+                &cube.instance_buffer,
+                &cube.index_buffer,
+                cube.index_count,
+                1,
+                &cube.material,
+                wireframe,
+            );
         }
 
-        // Draw player and car markers
+        // Player and car markers
         for marker in [&self.player_marker, &self.vehicle_marker].into_iter().flatten() {
-            render_pass.set_vertex_buffer(0, marker.vertex_buffer.slice(..));
-            render_pass.set_index_buffer(marker.index_buffer.slice(..), IndexFormat::Uint32);
-            render_pass.set_bind_group(3, &marker.material_bind_group, &[]);
-            render_pass.draw_indexed(0..marker.index_count, 0, 0..1);
+            self.draw_mesh(
+                render_pass,
+                &marker.vertex_buffer,
+                &marker.instance_buffer,
+                &marker.index_buffer,
+                marker.index_count,
+                1,
+                &marker.material,
+                wireframe,
+            );
+        }
+
+        // Loaded model batches: cull, choose a LOD, then draw opaque and alpha-mask
+        // materials. Alpha-blended materials draw in the transparent pass.
+        let planes = self.camera.frustum_planes();
+        let camera_pos = self.camera.position;
+        let mut stats = self.stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for model in self.models.values() {
+            let lod = match model_visibility(
+                &model.bounds,
+                &planes,
+                camera_pos,
+                model.draw_distance,
+                &model.lod_distances,
+            ) {
+                ModelVisibility::Culled(ModelCullReason::Frustum) => {
+                    stats.model_batches_culled_frustum += 1;
+                    continue;
+                }
+                ModelVisibility::Culled(ModelCullReason::Distance) => {
+                    stats.model_batches_culled_distance += 1;
+                    continue;
+                }
+                ModelVisibility::Visible { lod, .. } => lod,
+            };
+            let lod = lod.min(model.lods.len().saturating_sub(1));
+            let Some(level) = model.lods.get(lod) else { continue; };
+            let mut drew = false;
+            let mut triangles = 0u64;
+            for mesh in &level.meshes {
+                let material = &level.materials[mesh.material];
+                if material.alpha_mode == AlphaMode::Blend {
+                    continue;
+                }
+                self.draw_mesh(
+                    render_pass,
+                    &mesh.vertex_buffer,
+                    &model.instance_buffer,
+                    &mesh.index_buffer,
+                    mesh.index_count,
+                    model.instance_count,
+                    material,
+                    wireframe,
+                );
+                stats.model_opaque_draw_calls += 1;
+                triangles += (mesh.index_count as u64 / 3) * model.instance_count as u64;
+                drew = true;
+            }
+            if drew {
+                stats.model_batches_drawn += 1;
+                stats.model_lods_drawn[lod.min(3)] += 1;
+                stats.model_instances_drawn += model.instance_count as usize;
+                stats.model_triangles_drawn += triangles;
+            }
         }
 
         Ok(())
+    }
+
+    /// Select the PBR pipeline variant for a material's alpha mode and double-sided flag.
+    fn pbr_pipeline_for(&self, material: &GpuMaterial) -> &RenderPipeline {
+        match (material.alpha_mode, material.double_sided) {
+            (AlphaMode::Blend, false) => &self.pipeline_manager.pbr_blend_pipeline,
+            (AlphaMode::Blend, true) => &self.pipeline_manager.pbr_blend_double_sided_pipeline,
+            (_, false) => &self.pipeline_manager.pbr_pipeline,
+            (_, true) => &self.pipeline_manager.pbr_double_sided_pipeline,
+        }
+    }
+
+    /// Draw one mesh with GPU instancing: vertex buffer 0 is the mesh, vertex buffer 1 holds one model matrix per instance.
+    fn draw_mesh(
+        &self,
+        render_pass: &mut RenderPass<'_>,
+        vertex_buffer: &Buffer,
+        instance_buffer: &Buffer,
+        index_buffer: &Buffer,
+        index_count: u32,
+        instance_count: u32,
+        material: &GpuMaterial,
+        wireframe: bool,
+    ) {
+        let pipeline = if wireframe {
+            &self.pipeline_manager.wireframe_pipeline
+        } else {
+            self.pbr_pipeline_for(material)
+        };
+        render_pass.set_pipeline(pipeline);
+        render_pass.set_bind_group(3, &material.bind_group, &[]);
+        render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+        render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+        render_pass.set_index_buffer(index_buffer.slice(..), IndexFormat::Uint32);
+        render_pass.draw_indexed(0..index_count, 0, 0..instance_count);
+    }
+
+    /// Draw alpha-blended model meshes in the transparent pass, using the same
+    /// culling and LOD choice as the opaque pass.
+    fn draw_blended_models(&self, render_pass: &mut RenderPass<'_>) {
+        let planes = self.camera.frustum_planes();
+        let camera_pos = self.camera.position;
+        let mut stats = self.stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for model in self.models.values() {
+            let ModelVisibility::Visible { lod, .. } = model_visibility(
+                &model.bounds,
+                &planes,
+                camera_pos,
+                model.draw_distance,
+                &model.lod_distances,
+            ) else {
+                continue;
+            };
+            let lod = lod.min(model.lods.len().saturating_sub(1));
+            let Some(level) = model.lods.get(lod) else { continue; };
+            for mesh in &level.meshes {
+                let material = &level.materials[mesh.material];
+                if material.alpha_mode != AlphaMode::Blend {
+                    continue;
+                }
+                render_pass.set_pipeline(self.pbr_pipeline_for(material));
+                render_pass.set_bind_group(3, &material.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, model.instance_buffer.slice(..));
+                render_pass.set_index_buffer(mesh.index_buffer.slice(..), IndexFormat::Uint32);
+                render_pass.draw_indexed(0..mesh.index_count, 0, 0..model.instance_count);
+                stats.model_blended_draw_calls += 1;
+                stats.model_blended_triangles_drawn += (mesh.index_count as u64 / 3) * model.instance_count as u64;
+            }
+        }
     }
 
     fn render_lighting_pass(&mut self, _encoder: &mut CommandEncoder, _frame: &Frame) -> Result<()> {
@@ -1393,6 +2057,13 @@ impl Renderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
+
+        // Alpha-blended glTF materials: depth tested against the scene, no depth write
+        render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        render_pass.set_bind_group(1, &self.light_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.global_bind_group, &[]);
+        render_pass.set_bind_group(4, &self.shadow_bind_group, &[]);
+        self.draw_blended_models(&mut render_pass);
 
         // Water plane: alpha blended, depth tested against the scene, no depth write
         self.water.render(&mut render_pass);

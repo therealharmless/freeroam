@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use tracing::info;
 
+/// Chunk file data and the file-backed provider live in `chunk_format`.
+pub use crate::world::chunk_format::{ChunkData, ChunkProvider, FileChunkProvider};
+
 /// Streaming configuration
 #[derive(Debug, Clone)]
 pub struct StreamingConfig {
@@ -127,60 +130,6 @@ pub enum StreamingRequestType {
     Load,
     Unload,
     Reload,
-}
-
-/// Chunk data container
-#[derive(Debug, Clone)]
-pub struct ChunkData {
-    pub coord: ChunkCoord,
-    pub terrain: Option<TerrainChunkData>,
-    pub objects: Vec<ObjectChunkData>,
-    pub navmesh: Option<NavMeshChunkData>,
-    pub streaming_info: StreamingInfo,
-}
-
-#[derive(Debug, Clone)]
-pub struct TerrainChunkData {
-    pub heightmap: Vec<f32>,
-    pub splatmap: Vec<u8>,
-    pub normal_map: Vec<u8>,
-    pub resolution: u32,
-}
-
-#[derive(Debug, Clone)]
-pub struct ObjectChunkData {
-    pub id: u64,
-    pub model_path: String,
-    pub position: Vec3,
-    pub rotation: glam::Quat,
-    pub scale: Vec3,
-    pub lod_levels: Vec<LodModelData>,
-}
-
-#[derive(Debug, Clone)]
-pub struct LodModelData {
-    pub distance: f32,
-    pub model_path: String,
-    pub vertex_count: u32,
-}
-
-#[derive(Debug, Clone)]
-pub struct NavMeshChunkData {
-    pub tiles: Vec<NavMeshTileData>,
-}
-
-#[derive(Debug, Clone)]
-pub struct NavMeshTileData {
-    pub bounds: [Vec3; 2],
-    pub poly_data: Vec<u8>,
-}
-
-#[derive(Debug, Clone)]
-pub struct StreamingInfo {
-    pub version: u32,
-    pub checksum: u64,
-    pub dependencies: Vec<ChunkCoord>,
-    pub estimated_load_time_ms: u32,
 }
 
 /// World streamer
@@ -469,42 +418,3 @@ pub struct StreamingStats {
     pub queued: usize,
 }
 
-/// Chunk data provider trait (for custom loading)
-pub trait ChunkProvider: Send + Sync {
-    fn load_chunk(&self, coord: ChunkCoord) -> Result<ChunkData>;
-    fn save_chunk(&self, chunk: &ChunkData) -> Result<()>;
-    fn chunk_exists(&self, coord: ChunkCoord) -> bool;
-}
-
-/// File-based chunk provider
-pub struct FileChunkProvider {
-    base_path: std::path::PathBuf,
-}
-
-impl FileChunkProvider {
-    pub fn new(base_path: std::path::PathBuf) -> Self {
-        Self { base_path }
-    }
-
-    fn chunk_path(&self, coord: ChunkCoord) -> std::path::PathBuf {
-        self.base_path.join(format!("chunk_{}_{}.bin", coord.x, coord.z))
-    }
-}
-
-impl ChunkProvider for FileChunkProvider {
-    fn load_chunk(&self, coord: ChunkCoord) -> Result<ChunkData> {
-        let _path = self.chunk_path(coord);
-        // Load from file
-        Err(anyhow::anyhow!("Not implemented"))
-    }
-
-    fn save_chunk(&self, chunk: &ChunkData) -> Result<()> {
-        let _path = self.chunk_path(chunk.coord);
-        // Save to file
-        Err(anyhow::anyhow!("Not implemented"))
-    }
-
-    fn chunk_exists(&self, coord: ChunkCoord) -> bool {
-        self.chunk_path(coord).exists()
-    }
-}

@@ -189,6 +189,7 @@ struct VertexOutput {
     @location(2) normal: vec3<f32>,
     @location(3) view_dir: vec3<f32>,
     @location(4) depth: f32,
+    @location(5) water_surface_y: f32,
 }
 
 @group(0) @binding(0)
@@ -215,7 +216,9 @@ struct WaterUniform {
     fresnel_scale: f32,
     refractive_index: f32,
     depth_scale: f32,
-    _padding: vec2<f32>,
+    _pad_origin: f32,
+    origin: vec3<f32>,
+    _pad_end: f32,
 }
 
 @group(0) @binding(3)
@@ -313,8 +316,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     color += foam_color;
     color += caustics * 0.3;
 
-    // Underwater fog if camera is underwater
-    let camera_underwater = camera.position.y < water.water_level;
+    // Underwater fog if camera is underwater (uses this surface's chunk water level)
+    let camera_underwater = camera.position.y < input.water_surface_y;
     if (camera_underwater) {
         let underwater_fog = vec3<f32>(0.1, 0.3, 0.5);
         let fog_factor = 1.0 - exp(-length(camera.position - world_pos) * 0.1);
@@ -369,7 +372,7 @@ fn calculate_foam(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, 
     foam += crest_foam * 0.3;
 
     // Texture-based foam
-    let foam_uv = world_pos.xz * 0.05 + vec2<f32>(water.time * 0.01, 0.0);
+    let foam_uv = (world_pos.xz + water.origin.xz) * 0.05 + vec2<f32>(water.time * 0.01, 0.0);
     let foam_tex = textureSample(foam_texture, repeat_sampler, foam_uv).r;
     foam += foam_tex * 0.2;
 
@@ -387,7 +390,7 @@ fn calculate_caustics(world_pos: vec3<f32>, depth: f32) -> vec3<f32> {
     }
 
     // Animate caustics
-    let caustics_uv = world_pos.xz * 0.1 + vec2<f32>(water.time * 0.02, water.time * 0.01);
+    let caustics_uv = (world_pos.xz + water.origin.xz) * 0.1 + vec2<f32>(water.time * 0.02, water.time * 0.01);
     let caustics = textureSample(caustics_texture, repeat_sampler, caustics_uv).rgb;
 
     // Fade with depth
@@ -411,10 +414,11 @@ fn fs_underwater(input: VertexOutput) -> @location(0) vec4<f32> {
     // Caustics on underwater surfaces
     let caustics = calculate_caustics(world_pos, water.water_level - camera.position.y);
 
-    // Distortion
+    // Distortion uses absolute world XZ so it stays anchored across origin rebases.
+    let absolute_xz = world_pos.xz + water.origin.xz;
     let distortion_uv = input.uv + vec2<f32>(
-        sin(water.time * 2.0 + world_pos.x * 0.1) * 0.01,
-        cos(water.time * 1.5 + world_pos.z * 0.1) * 0.01
+        sin(water.time * 2.0 + absolute_xz.x * 0.1) * 0.01,
+        cos(water.time * 1.5 + absolute_xz.y * 0.1) * 0.01
     );
 
     let base_color = vec3<f32>(0.1, 0.3, 0.5) + caustics;

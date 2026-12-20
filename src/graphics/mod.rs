@@ -2,6 +2,7 @@
 
 pub mod renderer;
 pub mod pipeline;
+pub mod culling;
 pub mod camera;
 pub mod light;
 pub mod sky;

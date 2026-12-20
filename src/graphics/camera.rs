@@ -152,31 +152,7 @@ impl Camera {
     /// Get frustum planes for culling (returns array of [a, b, c, d] for plane equation ax + by + cz + d = 0)
     /// Uses column-major matrix layout (glam's default)
     pub fn frustum_planes(&self) -> [[f32; 4]; 6] {
-        let vp = self.view_proj_matrix();
-        let m = vp.to_cols_array_2d();
-
-        // Extract planes from column-major view-projection matrix
-        // m[col][row] - column-major layout
-        // Row 3 is [m[0][3], m[1][3], m[2][3], m[3][3]].
-        // Clip space: -w <= x <= w, -w <= y <= w, 0 <= z <= w (wgpu depth 0..1)
-        let row3 = [m[0][3], m[1][3], m[2][3], m[3][3]];
-        let row0 = [m[0][0], m[1][0], m[2][0], m[3][0]];
-        let row1 = [m[0][1], m[1][1], m[2][1], m[3][1]];
-        let row2 = [m[0][2], m[1][2], m[2][2], m[3][2]];
-        [
-            // Left:   row 3 + row 0
-            [row3[0] + row0[0], row3[1] + row0[1], row3[2] + row0[2], row3[3] + row0[3]],
-            // Right:  row 3 - row 0
-            [row3[0] - row0[0], row3[1] - row0[1], row3[2] - row0[2], row3[3] - row0[3]],
-            // Bottom: row 3 + row 1
-            [row3[0] + row1[0], row3[1] + row1[1], row3[2] + row1[2], row3[3] + row1[3]],
-            // Top:    row 3 - row 1
-            [row3[0] - row1[0], row3[1] - row1[1], row3[2] - row1[2], row3[3] - row1[3]],
-            // Near:   row 2
-            row2,
-            // Far:    row 3 - row 2
-            [row3[0] - row2[0], row3[1] - row2[1], row3[2] - row2[2], row3[3] - row2[3]],
-        ]
+        crate::graphics::culling::frustum_planes_from_view_proj(self.view_proj_matrix())
     }
 
     /// Check if sphere is in frustum

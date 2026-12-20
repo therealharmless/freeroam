@@ -192,6 +192,11 @@ struct VertexInput {
     @location(2) tangent: vec4<f32>,
     @location(3) uv: vec2<f32>,
     @location(4) uv2: vec2<f32>,
+    // Per-instance model matrix columns (vertex buffer slot 1, step mode Instance)
+    @location(5) model_0: vec4<f32>,
+    @location(6) model_1: vec4<f32>,
+    @location(7) model_2: vec4<f32>,
+    @location(8) model_3: vec4<f32>,
 }
 
 struct VertexOutput {
@@ -214,27 +219,35 @@ var<uniform> light: LightUniform;
 @group(2) @binding(0)
 var<uniform> global: GlobalUniform;
 
-// Per-object model matrix (part of the material bind group, one per object)
-@group(3) @binding(6)
-var<uniform> model_matrix: mat4x4<f32>;
-
 @vertex
 fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
 
-    // Transform position
-    let model = model_matrix;
+    // Model matrix from the per-instance vertex attributes (columns)
+    let model = mat4x4<f32>(input.model_0, input.model_1, input.model_2, input.model_3);
     let world_pos = (model * vec4<f32>(input.position, 1.0)).xyz;
     output.position = camera.view_proj * vec4<f32>(world_pos, 1.0);
 
-    // Transform normal (upper 3x3 of the model matrix; objects use translation only)
-    let normal_matrix = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
+    // Normal matrix = transpose(inverse(upper 3x3)) from the column cross products.
+    // This keeps normals correct under rotation, uniform scale and non-uniform scale.
+    let c0 = model[0].xyz;
+    let c1 = model[1].xyz;
+    let c2 = model[2].xyz;
+    let det = dot(c0, cross(c1, c2));
+    let inv_det = select(1.0, 1.0 / det, abs(det) > 1e-8);
+    let normal_matrix = mat3x3<f32>(
+        cross(c1, c2) * inv_det,
+        cross(c2, c0) * inv_det,
+        cross(c0, c1) * inv_det,
+    );
     output.normal = normalize(normal_matrix * input.normal);
 
-    // Tangent space
-    let tangent = normalize(normal_matrix * input.tangent.xyz);
-    let bitangent = cross(output.normal, tangent) * input.tangent.w;
-    output.tangent = tangent;
+    // Tangent space: transform the tangent with the linear part, then orthogonalize it
+    let linear = mat3x3<f32>(c0, c1, c2);
+    let tangent = normalize(linear * input.tangent.xyz);
+    let ortho_tangent = normalize(tangent - output.normal * dot(output.normal, tangent));
+    let bitangent = cross(output.normal, ortho_tangent) * input.tangent.w;
+    output.tangent = ortho_tangent;
     output.bitangent = bitangent;
 
     // UVs
@@ -247,11 +260,4 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     output.world_pos = world_pos;
 
     return output;
-}
-
-@vertex
-fn vs_shadow(input: VertexInput) -> @builtin(position) vec4<f32> {
-    let model = mat4x4<f32>(); // TODO: Model matrix from instance buffer
-    let world_pos = (model * vec4<f32>(input.position, 1.0)).xyz;
-    return camera.view_proj * vec4<f32>(world_pos, 1.0);
 }

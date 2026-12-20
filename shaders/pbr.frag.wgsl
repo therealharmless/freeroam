@@ -31,7 +31,7 @@ struct GlobalUniform {
     _padding2: vec3<f32>,
 }
 
-// Shadow uniform (single sun cascade, shared with the terrain shader)
+// Shadow uniform (single sun shadow map, shared with the terrain shader)
 struct ShadowUniform {
     light_view_proj: mat4x4<f32>,
 }
@@ -45,6 +45,20 @@ struct MaterialParams {
     alpha_cutoff: f32,
     double_sided: u32,
     _padding: vec2<f32>,
+}
+
+// Per-material uniform (group 3, binding 6). Matches MaterialUniform in renderer.rs.
+struct MaterialUniform {
+    base_color_factor: vec4<f32>,
+    emissive_factor: vec4<f32>,
+    metallic_factor: f32,
+    roughness_factor: f32,
+    normal_scale: f32,
+    occlusion_strength: f32,
+    alpha_mode: u32,
+    alpha_cutoff: f32,
+    double_sided: u32,
+    _padding: f32,
 }
 
 // Constants
@@ -474,6 +488,9 @@ var emissive_texture: texture_2d<f32>;
 @group(3) @binding(5)
 var material_sampler_: sampler;
 
+@group(3) @binding(6)
+var<uniform> material: MaterialUniform;
+
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
@@ -486,19 +503,36 @@ struct VertexOutput {
 }
 
 @fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    // Sample material textures
-    let albedo = textureSample(albedo_texture, material_sampler_, input.uv).rgb;
-    let metallic_roughness = textureSample(metallic_roughness_texture, material_sampler_, input.uv);
-    let metallic = metallic_roughness.b;
-    let roughness = metallic_roughness.g;
-    let ao = textureSample(occlusion_texture, material_sampler_, input.uv).r;
-    let emissive = textureSample(emissive_texture, material_sampler_, input.uv).rgb;
+fn fs_main(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    // Sample material textures. Color textures use sRGB formats (decoded to linear by the GPU);
+    // normal, metallic-roughness and occlusion textures use linear formats.
+    let albedo_sample = textureSample(albedo_texture, material_sampler_, input.uv);
+    let albedo = albedo_sample.rgb * material.base_color_factor.rgb;
+    let alpha = albedo_sample.a * material.base_color_factor.a;
 
-    // Normal mapping
+    let metallic_roughness = textureSample(metallic_roughness_texture, material_sampler_, input.uv);
+    let metallic = clamp(material.metallic_factor * metallic_roughness.b, 0.0, 1.0);
+    let roughness = clamp(material.roughness_factor * metallic_roughness.g, 0.04, 1.0);
+
+    let occlusion_sample = textureSample(occlusion_texture, material_sampler_, input.uv).r;
+    let ao = clamp(1.0 + material.occlusion_strength * (occlusion_sample - 1.0), 0.0, 1.0);
+
+    let emissive = textureSample(emissive_texture, material_sampler_, input.uv).rgb * material.emissive_factor.rgb;
+
+    // Alpha test (MASK). All texture samples happen before this branch so derivatives stay in uniform control flow.
+    if (material.alpha_mode == 1u && alpha < material.alpha_cutoff) {
+        discard;
+    }
+
+    // Normal mapping. Back faces of double-sided materials flip the geometric normal.
+    var geometric_normal = normalize(input.normal);
+    if (material.double_sided != 0u && !front_facing) {
+        geometric_normal = -geometric_normal;
+    }
     let normal_map = textureSample(normal_texture, material_sampler_, input.uv).rgb;
-    let normal_ts = normal_map * 2.0 - 1.0;
-    let normal = normalize(perturb_normal(input.normal, input.tangent, input.bitangent, normal_ts));
+    var normal_ts = normal_map * 2.0 - 1.0;
+    normal_ts = normalize(vec3<f32>(normal_ts.xy * material.normal_scale, normal_ts.z));
+    let normal = normalize(perturb_normal(geometric_normal, input.tangent, input.bitangent, normal_ts));
 
     // View direction
     let view_dir = normalize(input.view_dir);
@@ -522,7 +556,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let diffuse = kd * albedo / PI;
 
     // Shadow from the shared sun shadow map (terrain and objects both cast into it)
-    let sun_visibility = shadow_factor(input.world_pos, normalize(input.normal));
+    let sun_visibility = shadow_factor(input.world_pos, geometric_normal);
 
     // Light contribution
     let n_dot_l = max(dot(normal, light_dir), 0.0);
@@ -534,7 +568,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
     // Final color (linear HDR; tonemapping and gamma are done in the post pass)
     let color = (diffuse + specular) * radiance * ao + ambient * ao + emissive;
-    return vec4<f32>(color, 1.0);
+    let out_alpha = select(1.0, alpha, material.alpha_mode == 2u);
+    return vec4<f32>(color, out_alpha);
 }
 
 @fragment

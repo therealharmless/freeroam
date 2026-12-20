@@ -30,7 +30,7 @@ Objects outside the box get no shadow and are treated as lit.
 
 1. Clear depth to 1.0.
 2. Draw terrain tiles with the terrain shadow pipeline (vertex entry `vs_shadow`, no fragment shader, depth bias constant 2, slope scale 2.0).
-3. Call the `draw_objects` closure. `Renderer` passes a closure that draws the white cube and the colored cubes with `object_shadow_pipeline` (`shaders/shadow_object.vert.wgsl`), using one model matrix per cube.
+3. Call the `draw_objects` closure. `Renderer` passes a closure that draws the cubes, markers, glTF model batches and streamed chunk object batches with `object_shadow_pipeline` (`shaders/shadow_object.vert.wgsl`), using per-instance model matrices from vertex buffer slot 1.
 
 All casters use the same `light_view_proj`, so terrain and cubes share one depth map.
 
@@ -53,7 +53,7 @@ All casters use the same `light_view_proj`, so terrain and cubes share one depth
 ### Sampler note
 
 The comparison sampler is `LessEqual`. With this setup the test passes when `reference depth <= stored depth`, which means the fragment is lit.
-The sampler is now created only for the sun shadow map: the old cascade shadow pipeline, shader and light dummy texture were removed.
+The sampler is created only for the sun shadow map. The old cascade shadow pipeline, shader and light dummy texture were removed. The shadow pass uses a separate pipeline layout and a uniform-only bind group at group 2, so it writes to the map without binding it or a dummy depth texture.
 
 ## Tuning notes
 
@@ -84,6 +84,6 @@ Shadowed regions then show as dark gray on the cubes.
 
 ## Known limits
 
-- One cascade only. The box moves with the camera, so distant objects outside 800 m get no shadow.
+- One shadow box only. The box moves with the camera, so distant objects outside 800 m get no shadow.
 - No front-face culling in the shadow pass. Clay-acne is avoided with bias instead.
 - The shadow fades out over the last 5 percent of the box, so shadows near the box edge get weaker.

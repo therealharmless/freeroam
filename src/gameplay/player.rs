@@ -161,6 +161,14 @@ impl Player {
         self.current_vehicle.as_ref().map(|v| v.get_state(physics_world))
     }
 
+    /// Shift the cached local player and camera positions after a floating-origin rebase.
+    /// `shift` is the origin change (new origin minus old origin); local positions move by `-shift`.
+    pub fn shift_local(&mut self, shift: Vec3) {
+        self.position -= shift;
+        self.camera.position -= shift;
+        self.camera_controller.orbit_target -= shift;
+    }
+
     /// Move the character to `position` (feet), e.g. a spawn or respawn point
     pub fn teleport(&mut self, physics_world: &mut PhysicsWorld, position: Vec3) {
         self.character.set_position(physics_world, position);

@@ -562,6 +562,35 @@ impl PhysicsWorld {
         Some((gv(body.translation()), gq(body.rotation())))
     }
 
+    /// Move every body by `delta` in local space (floating-origin rebase).
+    /// Rotations, velocities and joint anchors stay unchanged.
+    pub fn translate_all(&mut self, delta: Vec3) {
+        if delta == Vec3::ZERO {
+            return;
+        }
+        let bodies = &mut self.world.bodies;
+        for &handle in self.handles.values() {
+            if let Some(body) = bodies.get_mut(handle) {
+                let position = gv(body.translation()) + delta;
+                let rotation = gq(body.rotation());
+                body.set_position(Pose::from_parts(rv(position), rq(rotation)), true);
+            }
+        }
+        self.world.bodies.propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
+
+        // Rapier 0.36 answers queries from the broad-phase BVH, and a body move does not
+        // refresh it. Re-insert every collider AABB now so raycasts and character moves
+        // directly after a rebase see the new local positions.
+        let params = self.world.integration_parameters;
+        let broad_phase = &mut self.world.broad_phase;
+        for (handle, collider) in self.world.colliders.iter() {
+            let aabb = collider.compute_broad_phase_aabb(&params, &self.world.bodies);
+            if aabb.mins.is_finite() && aabb.maxs.is_finite() {
+                broad_phase.set_aabb(&params, handle, aabb);
+            }
+        }
+    }
+
     /// Set body transform (for kinematic bodies and teleports)
     pub fn set_body_transform(&mut self, body_id: BodyID, position: Vec3, rotation: Quat) {
         if let Some(handle) = self.handles.get(&body_id) {

@@ -198,6 +198,7 @@ struct VertexOutput {
     @location(2) normal: vec3<f32>,
     @location(3) view_dir: vec3<f32>,
     @location(4) depth: f32,
+    @location(5) water_surface_y: f32,
 }
 
 @group(0) @binding(0)
@@ -221,7 +222,9 @@ struct WaterUniform {
     fresnel_scale: f32,
     refractive_index: f32,
     depth_scale: f32,
-    _padding: vec2<f32>,
+    _pad_origin: f32,
+    origin: vec3<f32>,
+    _pad_end: f32,
 }
 
 // Gerstner wave parameters
@@ -309,18 +312,20 @@ fn gerstner_normal(pos: vec2<f32>, time: f32, amplitude: f32, frequency: f32, sp
 fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
 
-    // Apply Gerstner wave displacement
-    let displacement = gerstner_waves(input.position.xz, water.time, water.wave_amplitude, water.wave_frequency, water.wave_speed);
-    let world_pos = input.position + displacement;
+    // Gerstner waves use absolute world XZ so the surface stays anchored across origin rebases.
+    let absolute_xz = input.position.xz + water.origin.xz;
+    let displacement = gerstner_waves(absolute_xz, water.time, water.wave_amplitude, water.wave_frequency, water.wave_speed);
+    let local_pos = input.position + displacement;
 
-    // Ensure water level
-    output.world_pos = vec3<f32>(world_pos.x, water.water_level + world_pos.y, world_pos.z);
+    // Ensure water level. Vertex Y may hold a per-chunk offset above the base level.
+    output.world_pos = vec3<f32>(local_pos.x, water.water_level + local_pos.y, local_pos.z);
+    output.water_surface_y = water.water_level + input.position.y;
 
     // Calculate normal
-    output.normal = gerstner_normal(input.position.xz, water.time, water.wave_amplitude, water.wave_frequency, water.wave_speed);
+    output.normal = gerstner_normal(absolute_xz, water.time, water.wave_amplitude, water.wave_frequency, water.wave_speed);
 
-    // UV coordinates (scroll with waves)
-    output.uv = input.uv + water.time * 0.02 * vec2<f32>(0.5, 0.3);
+    // UV coordinates (scroll with waves), anchored in absolute world space
+    output.uv = absolute_xz * 0.05 + water.time * 0.02 * vec2<f32>(0.5, 0.3);
 
     // View direction
     output.view_dir = normalize(camera.position - output.world_pos);

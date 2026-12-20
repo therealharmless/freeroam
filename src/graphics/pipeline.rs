@@ -21,6 +21,9 @@ pub struct PipelineManager {
 
     // Pipelines
     pub pbr_pipeline: RenderPipeline,
+    pub pbr_double_sided_pipeline: RenderPipeline,
+    pub pbr_blend_pipeline: RenderPipeline,
+    pub pbr_blend_double_sided_pipeline: RenderPipeline,
     pub wireframe_pipeline: RenderPipeline,
     pub sky_pipeline: RenderPipeline,
     pub post_pipeline: RenderPipeline,
@@ -80,6 +83,58 @@ impl PipelineManager {
             &pbr_vertex,
             &pbr_fragment,
             config,
+            "PBR Pipeline",
+            Some(Face::Back),
+            BlendState::REPLACE,
+            true,
+        )?;
+        let pbr_double_sided_pipeline = Self::create_pbr_pipeline(
+            device,
+            SCENE_FORMAT,
+            &camera_bind_group_layout,
+            &light_bind_group_layout,
+            &global_bind_group_layout,
+            &material_bind_group_layout,
+            &shadow_bind_group_layout,
+            &pbr_vertex,
+            &pbr_fragment,
+            config,
+            "PBR Double-Sided Pipeline",
+            None,
+            BlendState::REPLACE,
+            true,
+        )?;
+        let pbr_blend_pipeline = Self::create_pbr_pipeline(
+            device,
+            SCENE_FORMAT,
+            &camera_bind_group_layout,
+            &light_bind_group_layout,
+            &global_bind_group_layout,
+            &material_bind_group_layout,
+            &shadow_bind_group_layout,
+            &pbr_vertex,
+            &pbr_fragment,
+            config,
+            "PBR Blend Pipeline",
+            Some(Face::Back),
+            BlendState::ALPHA_BLENDING,
+            false,
+        )?;
+        let pbr_blend_double_sided_pipeline = Self::create_pbr_pipeline(
+            device,
+            SCENE_FORMAT,
+            &camera_bind_group_layout,
+            &light_bind_group_layout,
+            &global_bind_group_layout,
+            &material_bind_group_layout,
+            &shadow_bind_group_layout,
+            &pbr_vertex,
+            &pbr_fragment,
+            config,
+            "PBR Blend Double-Sided Pipeline",
+            None,
+            BlendState::ALPHA_BLENDING,
+            false,
         )?;
 
         let wireframe_pipeline = Self::create_wireframe_pipeline(
@@ -157,6 +212,9 @@ impl PipelineManager {
             effect_bind_group_layout,
             post_bind_group_layout,
             pbr_pipeline,
+            pbr_double_sided_pipeline,
+            pbr_blend_pipeline,
+            pbr_blend_double_sided_pipeline,
             wireframe_pipeline,
             sky_pipeline,
             post_pipeline,
@@ -200,6 +258,58 @@ impl PipelineManager {
             &self.pbr_vertex,
             &self.pbr_fragment,
             &self.config,
+            "PBR Pipeline",
+            Some(Face::Back),
+            BlendState::REPLACE,
+            true,
+        )?;
+        self.pbr_double_sided_pipeline = Self::create_pbr_pipeline(
+            device,
+            SCENE_FORMAT,
+            &self.camera_bind_group_layout,
+            &self.light_bind_group_layout,
+            &self.global_bind_group_layout,
+            &self.material_bind_group_layout,
+            &self.shadow_bind_group_layout,
+            &self.pbr_vertex,
+            &self.pbr_fragment,
+            &self.config,
+            "PBR Double-Sided Pipeline",
+            None,
+            BlendState::REPLACE,
+            true,
+        )?;
+        self.pbr_blend_pipeline = Self::create_pbr_pipeline(
+            device,
+            SCENE_FORMAT,
+            &self.camera_bind_group_layout,
+            &self.light_bind_group_layout,
+            &self.global_bind_group_layout,
+            &self.material_bind_group_layout,
+            &self.shadow_bind_group_layout,
+            &self.pbr_vertex,
+            &self.pbr_fragment,
+            &self.config,
+            "PBR Blend Pipeline",
+            Some(Face::Back),
+            BlendState::ALPHA_BLENDING,
+            false,
+        )?;
+        self.pbr_blend_double_sided_pipeline = Self::create_pbr_pipeline(
+            device,
+            SCENE_FORMAT,
+            &self.camera_bind_group_layout,
+            &self.light_bind_group_layout,
+            &self.global_bind_group_layout,
+            &self.material_bind_group_layout,
+            &self.shadow_bind_group_layout,
+            &self.pbr_vertex,
+            &self.pbr_fragment,
+            &self.config,
+            "PBR Blend Double-Sided Pipeline",
+            None,
+            BlendState::ALPHA_BLENDING,
+            false,
         )?;
 
         self.wireframe_pipeline = Self::create_wireframe_pipeline(
@@ -355,7 +465,7 @@ impl PipelineManager {
                     },
                     count: None,
                 },
-                // Emissive texture
+                // Occlusion texture (linear)
                 BindGroupLayoutEntry {
                     binding: 3,
                     visibility: ShaderStages::FRAGMENT,
@@ -366,7 +476,7 @@ impl PipelineManager {
                     },
                     count: None,
                 },
-                // Occlusion texture
+                // Emissive texture (sRGB)
                 BindGroupLayoutEntry {
                     binding: 4,
                     visibility: ShaderStages::FRAGMENT,
@@ -384,10 +494,10 @@ impl PipelineManager {
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
-                // Per-object model matrix (used by the PBR vertex shader)
+                // Material factors (base color, metallic, roughness, normal scale, occlusion, alpha, emissive)
                 BindGroupLayoutEntry {
                     binding: 6,
-                    visibility: ShaderStages::VERTEX,
+                    visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -414,7 +524,7 @@ impl PipelineManager {
                     },
                     count: None,
                 },
-                // Shadow map texture (single 2D texture with 2x2 cascade grid)
+                // Shadow map texture (single 2D depth texture)
                 BindGroupLayoutEntry {
                     binding: 1,
                     visibility: ShaderStages::FRAGMENT,
@@ -566,9 +676,13 @@ impl PipelineManager {
         vertex_shader: &ShaderModule,
         fragment_shader: &ShaderModule,
         config: &GraphicsConfig,
+        label: &str,
+        cull_mode: Option<Face>,
+        blend: BlendState,
+        depth_write: bool,
     ) -> Result<RenderPipeline> {
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("PBR Pipeline Layout"),
+            label: Some(label),
             bind_group_layouts: &[
                 camera_layout,
                 light_layout,
@@ -580,12 +694,12 @@ impl PipelineManager {
         });
 
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("PBR Pipeline"),
+            label: Some(label),
             layout: Some(&pipeline_layout),
             vertex: VertexState {
                 module: vertex_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Vertex::desc()],
+                buffers: &[Vertex::desc(), InstanceData::desc()],
                 compilation_options: PipelineCompilationOptions::default(),
             },
             fragment: Some(FragmentState {
@@ -593,7 +707,7 @@ impl PipelineManager {
                 entry_point: Some("fs_main"),
                 targets: &[Some(ColorTargetState {
                     format: surface_format,
-                    blend: Some(BlendState::REPLACE),
+                    blend: Some(blend),
                     write_mask: ColorWrites::ALL,
                 })],
                 compilation_options: PipelineCompilationOptions::default(),
@@ -602,14 +716,14 @@ impl PipelineManager {
                 topology: PrimitiveTopology::TriangleList,
                 strip_index_format: None,
                 front_face: FrontFace::Ccw,
-                cull_mode: Some(Face::Back),
+                cull_mode,
                 unclipped_depth: false,
                 polygon_mode: PolygonMode::Fill,
                 conservative: false,
             },
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::Depth32Float,
-                depth_write_enabled: true,
+                depth_write_enabled: depth_write,
                 depth_compare: CompareFunction::Less,
                 stencil: StencilState::default(),
                 bias: DepthBiasState::default(),
@@ -651,7 +765,7 @@ impl PipelineManager {
             vertex: VertexState {
                 module: vertex_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Vertex::desc()],
+                buffers: &[Vertex::desc(), InstanceData::desc()],
                 compilation_options: PipelineCompilationOptions::default(),
             },
             fragment: Some(FragmentState {
@@ -856,6 +970,49 @@ impl Vertex {
                     offset: 48,
                     shader_location: 4,
                     format: VertexFormat::Float32x2,
+                },
+            ],
+        }
+    }
+}
+
+/// Per-instance model matrix for GPU instancing (vertex buffer slot 1, step mode Instance).
+/// The four columns are passed as vertex attributes at locations 5 to 8.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct InstanceData {
+    pub model: [[f32; 4]; 4],
+}
+
+impl InstanceData {
+    pub fn from_matrix(matrix: glam::Mat4) -> Self {
+        Self { model: matrix.to_cols_array_2d() }
+    }
+
+    pub fn desc() -> VertexBufferLayout<'static> {
+        VertexBufferLayout {
+            array_stride: std::mem::size_of::<InstanceData>() as u64,
+            step_mode: VertexStepMode::Instance,
+            attributes: &[
+                VertexAttribute {
+                    offset: 0,
+                    shader_location: 5,
+                    format: VertexFormat::Float32x4,
+                },
+                VertexAttribute {
+                    offset: 16,
+                    shader_location: 6,
+                    format: VertexFormat::Float32x4,
+                },
+                VertexAttribute {
+                    offset: 32,
+                    shader_location: 7,
+                    format: VertexFormat::Float32x4,
+                },
+                VertexAttribute {
+                    offset: 48,
+                    shader_location: 8,
+                    format: VertexFormat::Float32x4,
                 },
             ],
         }

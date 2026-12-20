@@ -50,8 +50,6 @@ pub struct DirectionalLight {
     pub direction: Vec3,
     pub illuminance: f32, // Lux
     pub angular_diameter: f32, // Radians (for soft shadows)
-    pub cascade_splits: [f32; 4], // For cascaded shadow maps
-    pub cascade_count: u32,
 }
 
 impl DirectionalLight {
@@ -61,40 +59,7 @@ impl DirectionalLight {
             direction: direction.normalize(),
             illuminance: intensity * 10000.0, // Approximate
             angular_diameter: 0.53_f32.to_radians(), // Sun angular size
-            cascade_splits: [10.0, 50.0, 200.0, 1000.0],
-            cascade_count: 4,
         }
-    }
-
-    /// Get view matrix for shadow mapping
-    pub fn shadow_view(&self, cascade_index: usize, camera_pos: Vec3, camera_forward: Vec3) -> Mat4 {
-        // Calculate cascade center
-        let split_near = if cascade_index == 0 { 0.0 } else { self.cascade_splits[cascade_index - 1] };
-        let split_far = self.cascade_splits[cascade_index];
-        let cascade_center = camera_pos + camera_forward * (split_near + split_far) * 0.5;
-
-        Mat4::look_at_rh(
-            cascade_center - self.direction * 100.0,
-            cascade_center,
-            Vec3::Y,
-        )
-    }
-
-    /// Get projection matrix for shadow mapping
-    pub fn shadow_proj(&self, cascade_index: usize, _camera: &crate::graphics::camera::Camera) -> Mat4 {
-        // Orthographic projection for directional light shadows
-        let split_near = if cascade_index == 0 { 0.0 } else { self.cascade_splits[cascade_index - 1] };
-        let split_far = self.cascade_splits[cascade_index];
-
-        // Calculate frustum corners for this cascade
-        // Simplified: use fixed size for now
-        let size = (split_far - split_near) * 0.5;
-        Mat4::orthographic_rh(-size, size, -size, size, 0.1, 500.0)
-    }
-
-    /// Get view-projection for cascade
-    pub fn shadow_view_proj(&self, cascade_index: usize, camera_pos: Vec3, camera_forward: Vec3, camera: &crate::graphics::camera::Camera) -> Mat4 {
-        self.shadow_proj(cascade_index, camera) * self.shadow_view(cascade_index, camera_pos, camera_forward)
     }
 }
 
@@ -190,9 +155,6 @@ pub struct GpuDirectionalLight {
     pub color: [f32; 3],
     pub intensity: f32,
     pub view_proj: [[f32; 4]; 4],
-    pub cascade_splits: [f32; 4],
-    pub cascade_count: u32,
-    pub _padding2: [f32; 3],
 }
 
 #[repr(C)]
@@ -305,7 +267,7 @@ impl LightUniforms {
         }
     }
 
-    pub fn from_manager(manager: &LightManager, camera: &crate::graphics::camera::Camera) -> Self {
+    pub fn from_manager(manager: &LightManager, _camera: &crate::graphics::camera::Camera) -> Self {
         let mut uniforms = Self::new();
 
         if let Some(dir) = &manager.directional {
@@ -315,10 +277,8 @@ impl LightUniforms {
                     _padding1: 0.0,
                     color: dir.base.color.into(),
                     intensity: dir.base.intensity,
-                    view_proj: dir.shadow_view_proj(0, camera.position, camera.forward(), camera).to_cols_array_2d(),
-                    cascade_splits: dir.cascade_splits,
-                    cascade_count: dir.cascade_count,
-                    _padding2: [0.0, 0.0, 0.0],
+                    // The sun shadow matrix comes from TerrainRenderer::update_shadow
+                    view_proj: Mat4::IDENTITY.to_cols_array_2d(),
                 });
             }
         }

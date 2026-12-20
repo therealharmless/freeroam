@@ -1,19 +1,27 @@
-//! Water rendering: a large radial water plane drawn in the transparent pass.
+//! Water rendering: a water surface drawn in the transparent pass.
 //!
-//! The plane is defined in the XZ plane at y = 0. The vertex shader adds
-//! `water_level` and the Gerstner wave displacement, so the mesh itself is static.
+//! Loaded map chunks supply water level and water presence. The water mesh is built
+//! from one surface grid per loaded chunk with water, plus outer ocean slabs around
+//! the loaded chunk bounds at the sampler sea level. Each vertex bakes its chunk
+//! water level as an offset from the base sea level; the vertex shader adds the base
+//! `water_level` and the Gerstner wave displacement. Without loaded chunks, the mesh
+//! is a radial plane at the base water level.
 //! Bindings match `shaders/water.vert.wgsl` and `shaders/water.frag.wgsl`:
 //! - group 0: camera, light, global and water uniforms
 //! - group 1: normal maps, foam, caustics, reflection, refraction, depth placeholder
 //!   and two samplers
 
 use crate::graphics::camera::Camera;
+use crate::world::map::{MapUpdate, WorldMap};
+use crate::world::streaming::ChunkCoord;
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 use wgpu::*;
+use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Water vertex: position in the XZ plane (y = 0) and texture UV.
+/// Water vertex: local XZ position, base height offset (chunk water level minus
+/// the base sea level; 0 for outer ocean) and texture UV.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct WaterVertex {
@@ -88,6 +96,190 @@ impl WaterMesh {
     }
 }
 
+/// Water data for one loaded map chunk, used to build the water surface mesh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChunkWaterSurface {
+    pub coord: ChunkCoord,
+    pub size: f32,
+    pub water_level: f32,
+    pub has_water: bool,
+}
+
+/// Grid segments per chunk water surface (16 m cells for 256 m chunks).
+const WATER_CHUNK_SEGMENTS: u32 = 16;
+/// How far outer ocean slabs extend beyond the loaded chunk bounds.
+const OUTER_OCEAN_EXTENT: f32 = 6000.0;
+
+/// Build the water mesh from loaded chunk data. Each loaded chunk with water gets
+/// a grid at its own water level; outer ocean slabs cover everything outside the
+/// loaded chunk bounds at `base_level`. An empty chunk list falls back to the
+/// radial plane at `base_level`. `origin` is the floating-origin offset.
+pub fn build_water_geometry(
+    chunks: &[ChunkWaterSurface],
+    base_level: f32,
+    origin: Vec3,
+) -> (Vec<WaterVertex>, Vec<u32>) {
+    if chunks.is_empty() {
+        let mesh = WaterMesh::radial(4000.0, 200, 128);
+        let vertices = mesh
+            .vertices()
+            .iter()
+            .map(|vertex| WaterVertex {
+                position: [
+                    vertex.position[0] - origin.x,
+                    vertex.position[1],
+                    vertex.position[2] - origin.z,
+                ],
+                uv: vertex.uv,
+            })
+            .collect();
+        return (vertices, mesh.indices.clone());
+    }
+
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+
+    let mut hole_min_x = f32::INFINITY;
+    let mut hole_min_z = f32::INFINITY;
+    let mut hole_max_x = f32::NEG_INFINITY;
+    let mut hole_max_z = f32::NEG_INFINITY;
+    for chunk in chunks {
+        let x0 = chunk.coord.x as f32 * chunk.size;
+        let z0 = chunk.coord.z as f32 * chunk.size;
+        hole_min_x = hole_min_x.min(x0);
+        hole_min_z = hole_min_z.min(z0);
+        hole_max_x = hole_max_x.max(x0 + chunk.size);
+        hole_max_z = hole_max_z.max(z0 + chunk.size);
+    }
+
+    // Chunk water surfaces at their own water levels.
+    for chunk in chunks {
+        if !chunk.has_water {
+            continue;
+        }
+        let x0 = chunk.coord.x as f32 * chunk.size;
+        let z0 = chunk.coord.z as f32 * chunk.size;
+        let xs = linear_coords(x0, x0 + chunk.size, WATER_CHUNK_SEGMENTS);
+        let zs = linear_coords(z0, z0 + chunk.size, WATER_CHUNK_SEGMENTS);
+        append_water_grid(
+            &mut vertices,
+            &mut indices,
+            &xs,
+            &zs,
+            chunk.water_level - base_level,
+            origin,
+        );
+    }
+
+    // Outer ocean slabs around the loaded chunk bounds (no overlap with the hole).
+    let far_min_x = hole_min_x - OUTER_OCEAN_EXTENT;
+    let far_max_x = hole_max_x + OUTER_OCEAN_EXTENT;
+    let far_min_z = hole_min_z - OUTER_OCEAN_EXTENT;
+    let far_max_z = hole_max_z + OUTER_OCEAN_EXTENT;
+    // Match the chunk water grid spacing along the hole boundary so the outer
+    // slabs share edge vertices with the chunk grids into which waves interpolate.
+    let min_chunk_size = chunks
+        .iter()
+        .map(|chunk| chunk.size)
+        .fold(f32::INFINITY, f32::min)
+        .max(1e-3);
+    let cell = (min_chunk_size / WATER_CHUNK_SEGMENTS as f32).max(0.25);
+    let segments_x = ((hole_max_x - hole_min_x) / cell).round().clamp(1.0, 512.0) as u32;
+    let segments_z = ((hole_max_z - hole_min_z) / cell).round().clamp(1.0, 512.0) as u32;
+    let full_x = axis_coords(hole_min_x, hole_max_x, far_min_x, far_max_x, segments_x);
+    let inner_z = linear_coords(hole_min_z, hole_max_z, segments_z);
+
+    let z_step = ((hole_max_z - hole_min_z) / segments_z as f32).max(1.0);
+    let x_step = ((hole_max_x - hole_min_x) / segments_x as f32).max(1.0);
+
+    // North and south slabs span the full X range; west and east span the inner Z range.
+    let north = expand_coords(hole_max_z, far_max_z, z_step, 1.25);
+    append_water_grid(&mut vertices, &mut indices, &full_x, &north, 0.0, origin);
+    let mut south = expand_coords(hole_min_z, far_min_z, z_step, 1.25);
+    south.reverse();
+    append_water_grid(&mut vertices, &mut indices, &full_x, &south, 0.0, origin);
+    let mut west = expand_coords(hole_min_x, far_min_x, x_step, 1.25);
+    west.reverse();
+    append_water_grid(&mut vertices, &mut indices, &west, &inner_z, 0.0, origin);
+    let east = expand_coords(hole_max_x, far_max_x, x_step, 1.25);
+    append_water_grid(&mut vertices, &mut indices, &east, &inner_z, 0.0, origin);
+
+    (vertices, indices)
+}
+
+fn linear_coords(start: f32, end: f32, segments: u32) -> Vec<f32> {
+    let segments = segments.max(1);
+    (0..=segments)
+        .map(|i| start + (end - start) * i as f32 / segments as f32)
+        .collect()
+}
+
+/// Coordinates starting at `start` and extending outward to `far` with growing steps.
+fn expand_coords(start: f32, far: f32, first_step: f32, growth: f32) -> Vec<f32> {
+    if (far - start).abs() <= f32::EPSILON {
+        return vec![start];
+    }
+    let dir = if far > start { 1.0 } else { -1.0 };
+    let mut coords = vec![start];
+    let mut step = first_step.max(1e-3);
+    let mut distance = step;
+    loop {
+        let value = start + dir * distance;
+        if (dir > 0.0 && value >= far) || (dir < 0.0 && value <= far) {
+            break;
+        }
+        coords.push(value);
+        step *= growth;
+        distance += step;
+    }
+    coords.push(far);
+    coords
+}
+
+/// Axis coordinates covering `far_min..far_max` with denser points around the hole.
+fn axis_coords(hole_min: f32, hole_max: f32, far_min: f32, far_max: f32, segments: u32) -> Vec<f32> {
+    let start_step = ((hole_max - hole_min) / segments.max(1) as f32).max(1.0);
+    let mut coords = expand_coords(hole_min, far_min, start_step, 1.25);
+    coords.reverse();
+    for i in 1..=segments {
+        coords.push(hole_min + (hole_max - hole_min) * i as f32 / segments as f32);
+    }
+    coords.extend(expand_coords(hole_max, far_max, start_step, 1.25).into_iter().skip(1));
+    coords
+}
+
+fn append_water_grid(
+    vertices: &mut Vec<WaterVertex>,
+    indices: &mut Vec<u32>,
+    xs: &[f32],
+    zs: &[f32],
+    height_offset: f32,
+    origin: Vec3,
+) {
+    if xs.len() < 2 || zs.len() < 2 {
+        return;
+    }
+    let base = vertices.len() as u32;
+    for &z in zs {
+        for &x in xs {
+            vertices.push(WaterVertex {
+                position: [x - origin.x, height_offset, z - origin.z],
+                uv: [x * 0.05, z * 0.05],
+            });
+        }
+    }
+    let nx = xs.len() as u32;
+    for iz in 0..(zs.len() - 1) as u32 {
+        for ix in 0..(xs.len() - 1) as u32 {
+            let a = base + iz * nx + ix;
+            let b = a + 1;
+            let c = a + nx;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+}
+
 /// Uniforms for the water shader. Layout matches `WaterUniform` in `water.vert.wgsl`
 /// and `water.frag.wgsl` (224 bytes; vec3 fields are 16-byte aligned in WGSL).
 #[repr(C)]
@@ -108,7 +300,10 @@ struct WaterUniform {
     fresnel_scale: f32,
     refractive_index: f32,
     depth_scale: f32,
-    _pad_end: [f32; 5],
+    _pad_origin: f32,
+    /// Absolute XZ position of the local origin (x, 0, z), so waves and foam stay world-anchored.
+    origin: [f32; 3],
+    _pad_end: f32,
 }
 
 const _: () = assert!(std::mem::size_of::<WaterUniform>() == 224);
@@ -134,6 +329,11 @@ pub struct WaterRenderer {
     fresnel_scale: f32,
     refractive_index: f32,
     depth_scale: f32,
+
+    /// Water level, size and has-water flag of each loaded map chunk.
+    chunks: HashMap<ChunkCoord, ChunkWaterSurface>,
+    mesh_dirty: bool,
+    mesh_origin: Vec3,
 }
 
 impl WaterRenderer {
@@ -259,7 +459,9 @@ impl WaterRenderer {
             fresnel_scale: 1.0,
             refractive_index: 1.33,
             depth_scale: 10.0,
-            _pad_end: [0.0; 5],
+            _pad_origin: 0.0,
+            origin: [0.0; 3],
+            _pad_end: 0.0,
         };
 
         let water_buffer = device.create_buffer(&BufferDescriptor {
@@ -388,7 +590,67 @@ impl WaterRenderer {
             fresnel_scale: 1.0,
             refractive_index: 1.33,
             depth_scale: 10.0,
+            chunks: HashMap::new(),
+            mesh_dirty: false,
+            mesh_origin: Vec3::ZERO,
         }
+    }
+
+    /// Copy loaded chunk water data from a map update. The mesh is rebuilt on the
+    /// next `update` so chunk water levels and water flags take effect.
+    pub fn apply_map_update(&mut self, update: &MapUpdate, map: &WorldMap) {
+        let mut changed = false;
+        for coord in &update.unloaded {
+            if self.chunks.remove(coord).is_some() {
+                changed = true;
+            }
+        }
+        for coord in &update.loaded {
+            if let Some(chunk) = map.chunk(*coord) {
+                self.chunks.insert(
+                    *coord,
+                    ChunkWaterSurface {
+                        coord: *coord,
+                        size: chunk.size,
+                        water_level: chunk.water_level,
+                        has_water: chunk.has_water,
+                    },
+                );
+                changed = true;
+            }
+        }
+        if changed {
+            self.mesh_dirty = true;
+        }
+    }
+
+    /// Number of loaded map chunks available to water rendering.
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    fn rebuild_mesh(&mut self, device: &Device, origin: Vec3) {
+        let surfaces: Vec<ChunkWaterSurface> = self.chunks.values().copied().collect();
+        let (vertices, indices) = build_water_geometry(&surfaces, self.water_level, origin);
+        if vertices.is_empty() || indices.is_empty() {
+            self.index_count = 0;
+            self.mesh_origin = origin;
+            self.mesh_dirty = false;
+            return;
+        }
+        self.vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Water Vertex Buffer"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: BufferUsages::VERTEX,
+        });
+        self.index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Water Index Buffer"),
+            contents: bytemuck::cast_slice(&indices),
+            usage: BufferUsages::INDEX,
+        });
+        self.index_count = indices.len() as u32;
+        self.mesh_origin = origin;
+        self.mesh_dirty = false;
     }
 
     /// Create a small Rgba8Unorm texture from raw pixel bytes and return its view.
@@ -444,11 +706,25 @@ impl WaterRenderer {
         Self::create_texture(device, queue, label, W, H, &data)
     }
 
-    /// Update the water uniform from the camera and time
-    pub fn update(&mut self, camera: &Camera, time: &crate::engine::time::Time, queue: &Queue) {
+    /// Rebuild the water mesh when chunk data or the floating origin changes, then
+    /// update the water uniform from the camera, time and floating-origin offset.
+    pub fn update(
+        &mut self,
+        device: &Device,
+        camera: &Camera,
+        time: &crate::engine::time::Time,
+        queue: &Queue,
+        origin: Vec3,
+    ) {
+        let origin_changed = (origin.x - self.mesh_origin.x).abs() > 1e-3
+            || (origin.z - self.mesh_origin.z).abs() > 1e-3;
+        if self.mesh_dirty || origin_changed {
+            self.rebuild_mesh(device, origin);
+        }
         self.uniform.view_proj = camera.view_proj_matrix().to_cols_array_2d();
         self.uniform.view = camera.view_matrix().to_cols_array_2d();
         self.uniform.camera_pos = camera.position.into();
+        self.uniform.origin = [origin.x, 0.0, origin.z];
         self.uniform.time = time.total_seconds();
         self.uniform.water_level = self.water_level;
         self.uniform.wave_amplitude = self.wave_amplitude;
@@ -465,6 +741,9 @@ impl WaterRenderer {
 
     /// Draw the water plane into the transparent pass
     pub fn render(&self, render_pass: &mut RenderPass<'_>) {
+        if self.index_count == 0 {
+            return;
+        }
         render_pass.set_pipeline(&self.pipeline);
         render_pass.set_bind_group(0, &self.bind_group_0, &[]);
         render_pass.set_bind_group(1, &self.bind_group_1, &[]);
@@ -473,10 +752,11 @@ impl WaterRenderer {
         render_pass.draw_indexed(0..self.index_count, 0, 0..1);
     }
 
-    /// Set water level (world height of the plane)
+    /// Set the base water level (outer ocean height)
     #[allow(dead_code)]
     pub fn set_water_level(&mut self, level: f32) {
         self.water_level = level;
+        self.mesh_dirty = true;
     }
 
     /// Check if camera is underwater

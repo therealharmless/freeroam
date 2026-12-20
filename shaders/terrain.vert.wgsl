@@ -218,10 +218,18 @@ struct ShadowUniform {
 @group(2) @binding(0)
 var<uniform> shadow: ShadowUniform;
 
+// Per-tile offset from tile-local vertices into the floating-origin local frame.
+struct TileOffset {
+    offset: vec4<f32>,
+}
+
+var<push_constant> tile: TileOffset;
+
 // Depth-only pass: project vertices from the light's point of view
 @vertex
 fn vs_shadow(input: VertexInput) -> @builtin(position) vec4<f32> {
-    return shadow.light_view_proj * vec4<f32>(input.position, 1.0);
+    let local_pos = input.position + tile.offset.xyz;
+    return shadow.light_view_proj * vec4<f32>(local_pos, 1.0);
 }
 
 struct TerrainUniform {
@@ -246,8 +254,9 @@ struct TerrainUniform {
 fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
 
-    // World position (already in world space for terrain)
-    output.world_pos = input.position;
+    // Tile-local vertices + per-tile offset give coordinates in the floating-origin local frame
+    let local_pos = input.position + tile.offset.xyz;
+    output.world_pos = local_pos;
 
     // Transform to clip space
     output.position = camera.view_proj * vec4<f32>(output.world_pos, 1.0);

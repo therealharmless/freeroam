@@ -1,0 +1,9 @@
+{
+  "name": "Los Angeles coastal region (z12 tiles 699-701 / 1635-1637)",
+  "image": "los_angeles_region.png",
+  "encoding": "terrarium",
+  "origin": [-7216.0, -6680.0],
+  "size_m": [12288.0, 12288.0],
+  "sea_level": 0.0,
+  "attribution": "Mapzen Terrain Tiles (AWS Open Data), from USGS NED, SRTM and GMTED2010"
+}

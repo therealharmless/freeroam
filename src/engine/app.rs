@@ -7,9 +7,13 @@ use glam::{Quat, Vec3};
 use crate::ui::debug_overlay::DebugOverlay;
 use crate::assets::AssetManager;
 use crate::graphics::terrain::{HeightmapSampler, TerrainConfig};
+use crate::physics::chunk_stream::ChunkPhysics;
 use crate::physics::world::{PhysicsConfig, PhysicsWorld};
+use crate::world::chunk_format::FileChunkProvider;
 use crate::world::map::WorldMap;
-use crate::graphics::renderer::WATER_LEVEL;
+use crate::world::object_stream::ChunkObjectStreamer;
+use crate::world::origin::FloatingOrigin;
+use crate::world::elevation::{RealElevation, DEFAULT_ELEVATION_CONFIG};
 use wgpu;
 use winit::{
     application::ApplicationHandler,
@@ -22,7 +26,7 @@ use anyhow::Result;
 use futures::executor::block_on;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{info, error};
+use tracing::{info, error, warn};
 
 /// Main application struct
 pub struct App {
@@ -33,6 +37,9 @@ pub struct App {
     asset_manager: Option<AssetManager>,
     physics_world: Option<PhysicsWorld>,
     world_map: Option<WorldMap>,
+    chunk_objects: Option<ChunkObjectStreamer>,
+    chunk_physics: Option<ChunkPhysics>,
+    origin: FloatingOrigin,
     time: Time,
     fixed_accumulator: Duration,
     last_frame_time: Instant,
@@ -50,6 +57,29 @@ pub struct App {
     #[allow(dead_code)]
     last_mouse_position: Option<winit::dpi::PhysicalPosition<f64>>,
     cursor_captured: bool,
+
+    // Optional performance budget logging: set FREEROAM_STATS=1
+    stats_enabled: bool,
+    stats_window_start: Instant,
+    stats_frames: u32,
+    stats_update_frames: u32,
+    stats_update_ns: u64,
+    stats_fixed_ns: u64,
+    stats_variable_ns: u64,
+    stats_render_ns: u64,
+}
+
+/// True when an environment flag is set to an enabled value (`1`, `true`, `yes`, `on`).
+/// Unset, empty, `0`, `false`, `no` and `off` keep the flag disabled.
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
 }
 
 impl App {
@@ -65,6 +95,9 @@ impl App {
             asset_manager: None,
             physics_world: None,
             world_map: None,
+            chunk_objects: None,
+            chunk_physics: None,
+            origin: FloatingOrigin::new(),
             time: Time::new(),
             fixed_accumulator: Duration::ZERO,
             last_frame_time: Instant::now(),
@@ -81,6 +114,15 @@ impl App {
             trace_timer: 0.0,
             last_mouse_position: None,
             cursor_captured: false,
+
+            stats_enabled: env_flag_enabled("FREEROAM_STATS"),
+            stats_window_start: Instant::now(),
+            stats_frames: 0,
+            stats_update_frames: 0,
+            stats_update_ns: 0,
+            stats_fixed_ns: 0,
+            stats_variable_ns: 0,
+            stats_render_ns: 0,
         })
     }
 
@@ -147,10 +189,44 @@ impl App {
             window.set_cursor_visible(self.config.window.cursor_visible);
         }
 
+        // Terrain heightmap: real elevation when available, procedural fallback otherwise.
+        let terrain_cfg = TerrainConfig::default();
+        let heightmap = match RealElevation::load(std::path::Path::new(DEFAULT_ELEVATION_CONFIG)) {
+            Ok(real) => {
+                info!(
+                    "Real elevation loaded: {} ({}x{}, sea level {:.1} m, heights {:.1}..{:.1} m, world X {:.0}..{:.0} Z {:.0}..{:.0})",
+                    real.name(),
+                    real.width(),
+                    real.height(),
+                    real.sea_level(),
+                    real.min_height(),
+                    real.max_height(),
+                    real.origin()[0],
+                    real.origin()[0] + real.size_m()[0],
+                    real.origin()[1],
+                    real.origin()[1] + real.size_m()[1],
+                );
+                if let Some(attribution) = real.attribution() {
+                    info!("Elevation data: {}", attribution);
+                }
+                HeightmapSampler::from_real(real)
+            }
+            Err(e) => {
+                warn!("Real elevation unavailable ({}); using procedural terrain fallback", e);
+                HeightmapSampler::new(terrain_cfg.tile_size, terrain_cfg.height_scale)
+            }
+        };
+        info!(
+            "Terrain heightmap ready: sea level {:.1} m, {} source",
+            heightmap.sea_level(),
+            if heightmap.is_real_elevation() { "real elevation" } else { "procedural fallback" }
+        );
+
         // Initialize renderer
-        let mut renderer = block_on(Renderer::new(
+        let mut renderer = block_on(Renderer::new_with_heightmap(
             window.clone(),
             &self.config.graphics,
+            heightmap.clone(),
         ))?;
 
         // Initialize debug overlay
@@ -159,59 +235,126 @@ impl App {
         // Initialize asset manager
         let mut asset_manager = AssetManager::new(&renderer)?;
 
-        // World map: same tiling as the terrain (256 m tiles, 65 x 65 grid, water at WATER_LEVEL)
-        let terrain_cfg = TerrainConfig::default();
-        let world_map = WorldMap::new(
-            terrain_cfg.tile_size,
-            terrain_cfg.height_scale,
+        // World map: same tiling as the terrain (256 m tiles, 65 x 65 grid, water at the sampler sea level)
+        let mut world_map = WorldMap::from_sampler(
             terrain_cfg.tile_size,
             terrain_cfg.tile_resolution,
             2,
-            WATER_LEVEL,
+            heightmap,
         );
-
-        // Preload the modelled region's road and sign textures with the asset loader.
-        {
-            let layout = world_map.layout();
-            info!("Map layout: {}", layout.summary());
-            let mut texture_paths: Vec<&str> = layout.roads.iter().map(|road| road.surface_texture).collect();
-            texture_paths.extend(layout.signs.iter().map(|sign| sign.texture));
-            texture_paths.sort_unstable();
-            texture_paths.dedup();
-            let mut loaded = 0usize;
-            for rel_path in &texture_paths {
-                match asset_manager.load::<crate::assets::manager::TextureAsset>(std::path::Path::new(rel_path)) {
-                    Ok(_) => loaded += 1,
-                    Err(e) => error!("Failed to load map texture {}: {}", rel_path, e),
-                }
-            }
-            info!("Map textures loaded: {}/{} ({} roads, {} signs)", loaded, texture_paths.len(), layout.roads.len(), layout.signs.len());
+        // File-backed chunks: when assets/chunks exists, chunk files are loaded and
+        // missing coordinates fall back to the terrain generator.
+        let chunk_dir = std::path::Path::new("assets/chunks");
+        if chunk_dir.is_dir() {
+            world_map = world_map.with_chunk_provider(Arc::new(FileChunkProvider::new(chunk_dir)));
+            info!("Chunk files enabled: {}", chunk_dir.display());
+        } else {
+            info!("Chunk files: {} not found, generating chunks from terrain", chunk_dir.display());
         }
 
-        // Physics world with one terrain heightfield around the origin (1024 m, 4 m cells)
-        let mut physics_world = {
-            let sampler = HeightmapSampler::new(terrain_cfg.tile_size, terrain_cfg.height_scale);
-            let res = 257u32;
-            let size = 1024.0f32;
-            let mut heights = vec![0.0f32; (res * res) as usize];
-            for iz in 0..res {
-                for ix in 0..res {
-                    let wx = (ix as f32 / (res - 1) as f32 - 0.5) * size;
-                    let wz = (iz as f32 / (res - 1) as f32 - 0.5) * size;
-                    heights[(iz * res + ix) as usize] = sampler.sample(wx, wz);
-                }
-            }
-            let mut physics = PhysicsWorld::new(PhysicsConfig::default())?;
-            physics.add_heightfield(&heights, res, res, size, 1.0);
-            info!("Physics world ready: {} bodies, terrain heightfield {}x{} over {} m", physics.body_count(), res, res, size);
-            physics
-        };
+        // Preload the modelled region's road and sign textures and prepare chunk object streaming.
+        info!("Map layout: {}", world_map.layout().summary());
+        let mut chunk_objects = ChunkObjectStreamer::new(world_map.layout(), &mut asset_manager);
+        info!("Chunk object streamer ready: {} material texture(s)", chunk_objects.texture_count());
 
-        // Spawn the player on the terrain near the hill with the test cubes
-        let mut world_map = world_map;
-        let spawn_x = 26.0;
-        let spawn_z = 113.0;
-        let spawn = Vec3::new(spawn_x, world_map.height_at(spawn_x, spawn_z) + 0.5, spawn_z);
+        // Floating origin: keep local coordinates near the spawn point, even when it is far from (0, 0).
+        let spawn_x = 26.0_f32;
+        let spawn_z = 113.0_f32;
+        let mut origin = FloatingOrigin::new();
+        origin.snap_to(Vec3::new(spawn_x, 0.0, spawn_z).as_dvec3());
+        if origin.offset() != Vec3::ZERO {
+            // The renderer's built-in test scene starts in absolute coordinates; move it into the local frame.
+            renderer.rebase_origin(origin.offset());
+        }
+        info!(
+            "Floating origin ready: local origin at ({:.0}, {:.0}), rebase distance {} m",
+            origin.origin().x,
+            origin.origin().z,
+            origin.rebase_distance()
+        );
+
+        // Stream the initial map chunks now so models, player, objects and physics use
+        // loaded chunk heights and water data from the first frame.
+        let initial_focus = origin.absolute_vec3(renderer.camera.position);
+        let initial_update = world_map.update(initial_focus);
+        renderer.apply_map_update(&initial_update, &world_map);
+        let (terrain_chunks, water_chunks) = renderer.chunk_render_counts();
+        info!(
+            "Chunk rendering data ready: {} terrain chunk(s), {} water chunk(s)",
+            terrain_chunks,
+            water_chunks
+        );
+
+        // General mesh path: load glTF models with their materials and draw them with the PBR and shadow pipelines
+        {
+            let model_path = std::path::Path::new("models/test_monument.gltf");
+            match asset_manager.load_gltf(model_path) {
+                Ok(handle) => {
+                    if let Some(model) = asset_manager.get(handle) {
+                        // Place the test model in front of the spawn point so it is in the default view
+                        let model_x = 28.0;
+                        let model_z = 106.0;
+                        let model_y = renderer.ground_height(model_x, model_z);
+                        let local = origin.to_local(Vec3::new(model_x, model_y, model_z));
+                        let transform = glam::Mat4::from_translation(local);
+                        match renderer.add_model(model, &asset_manager, transform) {
+                            Ok(_) => info!(
+                                "Test model loaded at ({}, {}, {}): {} mesh(es), {} material(s), {} vertices, {} indices",
+                                model_x,
+                                model_y,
+                                model_z,
+                                model.meshes.len(),
+                                model.materials.len(),
+                                model.meshes.iter().map(|m| m.vertices.len()).sum::<usize>(),
+                                model.meshes.iter().map(|m| m.indices.len()).sum::<usize>()
+                            ),
+                            Err(e) => error!("Failed to add test model: {}", e),
+                        }
+                    }
+                }
+                Err(e) => error!("Failed to load test model: {}", e),
+            }
+        }
+
+        // Textured multi-material test model drawn as one GPU-instanced batch (3 copies)
+        {
+            let model_path = std::path::Path::new("models/test_material_panel.gltf");
+            match asset_manager.load_gltf(model_path) {
+                Ok(handle) => {
+                    if let Some(model) = asset_manager.get(handle) {
+                        let placements = [(31.0_f32, 104.0_f32), (33.5, 105.0), (36.0, 106.0)];
+                        let transforms: Vec<glam::Mat4> = placements
+                            .iter()
+                            .map(|&(x, z)| {
+                                let y = renderer.ground_height(x, z);
+                                glam::Mat4::from_translation(origin.to_local(Vec3::new(x, y, z)))
+                            })
+                            .collect();
+                        match renderer.add_model_instanced(model, &asset_manager, &transforms) {
+                            Ok(_) => info!(
+                                "Material test model loaded: {} instance(s), {} mesh(es), {} material(s), {} vertices, {} indices",
+                                transforms.len(),
+                                model.meshes.len(),
+                                model.materials.len(),
+                                model.meshes.iter().map(|m| m.vertices.len()).sum::<usize>(),
+                                model.meshes.iter().map(|m| m.indices.len()).sum::<usize>()
+                            ),
+                            Err(e) => error!("Failed to add material test model: {}", e),
+                        }
+                    }
+                }
+                Err(e) => error!("Failed to load material test model: {}", e),
+            }
+        }
+
+        // Physics world: terrain heightfields and static object colliders stream with map chunks.
+        let mut physics_world = PhysicsWorld::new(PhysicsConfig::default())?;
+        let mut chunk_physics = ChunkPhysics::new();
+        info!("Physics world ready: chunked terrain physics follows map chunks ({} initial bodies)", physics_world.body_count());
+
+        // Spawn the player on the terrain near the hill with the test cubes (local coordinates)
+        let spawn_abs = Vec3::new(spawn_x, world_map.height_at(spawn_x, spawn_z) + 0.5, spawn_z);
+        let spawn = origin.to_local(spawn_abs);
         let mut player = Player::new(&mut physics_world, spawn)?;
         player.camera_mut().set_aspect(renderer.camera.aspect);
         player.camera_mut().set_fov(70.0);
@@ -224,25 +367,31 @@ impl App {
         // Park a car a few meters to the right of the spawn point; press F next to it to get in
         let car_x = spawn_x + 7.0;
         let car_z = spawn_z;
-        let car_pos = Vec3::new(car_x, world_map.height_at(car_x, car_z) + 1.2, car_z);
+        let car_abs = Vec3::new(car_x, world_map.height_at(car_x, car_z) + 1.2, car_z);
+        let car_pos = origin.to_local(car_abs);
         player.spawn_vehicle(&mut physics_world, car_pos, Quat::IDENTITY)?;
         if let Some(state) = player.vehicle_state(&physics_world) {
             renderer.set_vehicle_marker(state.position, state.rotation);
         }
         info!("Vehicle parked at {:?} (terrain height {:.2}); press F near it to enter", car_pos, world_map.height_at(car_x, car_z));
 
-        let initial_focus = renderer.camera.position;
-        let initial_update = world_map.update(initial_focus);
-        info!("World map ready: {} chunks loaded near {:?} (water level {})", initial_update.loaded.len(), initial_focus, WATER_LEVEL);
+        info!("World map ready: {} chunks loaded near {:?} (water level {:.1})", initial_update.loaded.len(), initial_focus, world_map.water_level());
+        let origin_offset = origin.offset();
+        chunk_objects.apply_update(&initial_update, &world_map, &mut asset_manager, origin_offset, &mut renderer);
+        chunk_physics.apply_update(&initial_update, &world_map, |x, z| renderer.ground_height(x, z), origin_offset, &mut physics_world);
 
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.physics_world = Some(physics_world);
         self.world_map = Some(world_map);
+        self.chunk_objects = Some(chunk_objects);
+        self.chunk_physics = Some(chunk_physics);
+        self.origin = origin;
         self.player = Some(player);
         self.debug_overlay = Some(debug_overlay);
         self.asset_manager = Some(asset_manager);
         self.last_frame_time = Instant::now();
+        self.stats_window_start = Instant::now();
 
         info!("Window and renderer initialized successfully");
         Ok(())
@@ -257,14 +406,27 @@ impl App {
         self.time.update(frame_time);
         self.fixed_accumulator += frame_time;
 
+        let update_start = Instant::now();
+        let mut fixed_ns = 0u64;
+
         // Fixed timestep updates (physics, gameplay)
         while self.time.should_fixed_update(self.fixed_accumulator) {
+            let fixed_start = Instant::now();
             self.fixed_update()?;
+            fixed_ns += fixed_start.elapsed().as_nanos() as u64;
             self.time.consume_fixed_delta(&mut self.fixed_accumulator);
         }
 
         // Variable timestep updates (rendering, UI)
+        let variable_start = Instant::now();
         self.variable_update()?;
+        let variable_ns = variable_start.elapsed().as_nanos() as u64;
+        if self.stats_enabled {
+            self.stats_update_frames += 1;
+            self.stats_fixed_ns += fixed_ns;
+            self.stats_variable_ns += variable_ns;
+            self.stats_update_ns += update_start.elapsed().as_nanos() as u64;
+        }
 
         Ok(())
     }
@@ -331,6 +493,9 @@ impl App {
         self.camera_input.mouse_delta = Vec2::ZERO;
         self.camera_input.scroll_delta = 0.0;
 
+        // Rebase the local world near the camera before streaming and rendering.
+        self.update_floating_origin();
+
         // Optional player trace for control tests: set FREEROAM_TRACE=1
         if std::env::var_os("FREEROAM_TRACE").is_some() {
             self.trace_timer += dt;
@@ -351,11 +516,36 @@ impl App {
             }
         }
 
-        // Stream map chunks around the camera
-        if let (Some(renderer), Some(map)) = (&self.renderer, &mut self.world_map) {
-            let update = map.update(renderer.camera.position);
-            if !update.is_empty() {
-                info!("Map chunks: loaded {}, unloaded {}, total {}", update.loaded.len(), update.unloaded.len(), map.loaded_count());
+        // Stream map chunks around the absolute camera position: worker threads generate,
+        // the main thread commits 2 per frame. Chunk streaming uses absolute coordinates, so a
+        // floating-origin rebase does not change the focus or force chunk reloads.
+        let camera_local = self.renderer.as_ref().map(|r| r.camera.position).unwrap_or(Vec3::ZERO);
+        let focus_abs = self.origin.absolute_vec3(camera_local);
+        let origin_offset = self.origin.offset();
+        let map_update = match &mut self.world_map {
+            Some(map) if self.renderer.is_some() => map.update_async(focus_abs, 2),
+            _ => crate::world::map::MapUpdate::default(),
+        };
+        if !map_update.is_empty() {
+            if let (Some(map), Some(renderer), Some(chunk_objects), Some(asset_manager)) =
+                (&self.world_map, &mut self.renderer, &mut self.chunk_objects, &mut self.asset_manager)
+            {
+                renderer.apply_map_update(&map_update, map);
+                chunk_objects.apply_update(&map_update, map, asset_manager, origin_offset, renderer);
+            }
+            if let (Some(map), Some(renderer), Some(chunk_physics), Some(physics_world)) =
+                (&self.world_map, &self.renderer, &mut self.chunk_physics, &mut self.physics_world)
+            {
+                chunk_physics.apply_update(&map_update, map, |x, z| renderer.ground_height(x, z), origin_offset, physics_world);
+            }
+            if let Some(map) = &self.world_map {
+                info!(
+                    "Map chunks: loaded {}, unloaded {}, total {}, pending {}",
+                    map_update.loaded.len(),
+                    map_update.unloaded.len(),
+                    map.loaded_count(),
+                    map.pending_count()
+                );
             }
         }
 
@@ -364,12 +554,51 @@ impl App {
         Ok(())
     }
 
+    /// Rebase the local world near the camera when it moves past the rebase distance.
+    /// Moves physics bodies, the player's cached state, renderer transforms and camera by
+    /// `-shift`, then writes the new local origin to logs. Absolute map streaming is unchanged.
+    fn update_floating_origin(&mut self) {
+        let Some(renderer) = &self.renderer else { return; };
+        let abs_focus = self.origin.absolute(renderer.camera.position);
+        let Some(shift) = self.origin.maybe_rebase(abs_focus) else { return; };
+
+        if let Some(physics) = &mut self.physics_world {
+            physics.translate_all(-shift);
+        }
+        if let Some(player) = &mut self.player {
+            player.shift_local(shift);
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.rebase_origin(shift);
+        }
+
+        // Refresh the markers from the shifted local positions.
+        if let (Some(renderer), Some(player)) = (&mut self.renderer, &self.player) {
+            renderer.set_player_marker(player.position() + Vec3::Y * 0.9);
+            if let Some(physics) = &self.physics_world {
+                if let Some(vehicle) = player.vehicle_state(physics) {
+                    renderer.set_vehicle_marker(vehicle.position, vehicle.rotation);
+                }
+            }
+        }
+
+        info!(
+            "Floating origin: rebased to ({:.0}, {:.0}) shift ({:.0}, {:.0}), count {}",
+            self.origin.origin().x,
+            self.origin.origin().z,
+            shift.x,
+            shift.z,
+            self.origin.rebase_count()
+        );
+    }
+
     /// Render a frame
     fn render(&mut self) -> Result<()> {
         if self.minimized {
             return Ok(());
         }
 
+        let world_origin = self.origin.offset();
         let Some(renderer) = &mut self.renderer else { return Ok(()) };
         let Some(window) = &self.window else { return Ok(()) };
         let Some(debug_overlay) = &mut self.debug_overlay else { return Ok(()) };
@@ -380,9 +609,11 @@ impl App {
 
         // Begin frame
         let frame = renderer.begin_frame()?;
+        // Measure CPU render work after the surface acquire wait.
+        let render_start = Instant::now();
 
         // Render scene
-        renderer.render_scene(&frame, &self.time)?;
+        renderer.render_scene(&frame, &self.time, world_origin)?;
 
         // Create command encoder for debug overlay
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -402,8 +633,75 @@ impl App {
 
         // End frame
         renderer.end_frame(frame)?;
+        self.record_render_stats(render_start.elapsed().as_nanos() as u64);
 
         Ok(())
+    }
+
+    /// Accumulate frame stage times and log a performance budget line about once per second.
+    fn record_render_stats(&mut self, render_ns: u64) {
+        if !self.stats_enabled {
+            return;
+        }
+        self.stats_frames += 1;
+        self.stats_render_ns += render_ns;
+
+        let elapsed = self.stats_window_start.elapsed().as_secs_f32();
+        if elapsed < 1.0 || self.stats_frames == 0 {
+            return;
+        }
+
+        let frames = self.stats_frames as f64;
+        let update_frames = self.stats_update_frames.max(1) as f64;
+        let fps = frames / elapsed as f64;
+        let frame_ms = elapsed as f64 * 1000.0 / frames;
+        let budget_ok = frame_ms <= 16.67;
+        let fixed_ms = self.stats_fixed_ns as f64 / update_frames / 1_000_000.0;
+        let variable_ms = self.stats_variable_ns as f64 / update_frames / 1_000_000.0;
+        let update_ms = self.stats_update_ns as f64 / update_frames / 1_000_000.0;
+        let render_ms = self.stats_render_ns as f64 / frames / 1_000_000.0;
+        let stats = self.renderer.as_ref().map(|r| r.frame_stats()).unwrap_or_default();
+
+        info!(
+            target: "stats",
+            "fps={:.1} frame_ms={:.2} budget_60hz={} target_ms=16.67 update_ms={:.2} fixed_ms={:.2} variable_ms={:.2} render_ms={:.2} | terrain loaded={} drawn={} culled={} uploads={} lods={:?} draws={} tris={} shadow_draws={} shadow_tris={} | models batches={} drawn={} cull_frustum={} cull_distance={} lods={:?} opaque_draws={} blended_draws={} shadow_draws={} instances={} tris={} blended_tris={} shadow_tris={}",
+            fps,
+            frame_ms,
+            if budget_ok { "PASS" } else { "FAIL" },
+            update_ms,
+            fixed_ms,
+            variable_ms,
+            render_ms,
+            stats.terrain_tiles_loaded,
+            stats.terrain_tiles_drawn,
+            stats.terrain_tiles_culled,
+            stats.terrain_uploads,
+            stats.terrain_lods,
+            stats.terrain_draw_calls,
+            stats.terrain_triangles_drawn,
+            stats.terrain_shadow_draw_calls,
+            stats.terrain_shadow_triangles,
+            stats.model_batches,
+            stats.model_batches_drawn,
+            stats.model_batches_culled_frustum,
+            stats.model_batches_culled_distance,
+            stats.model_lods_drawn,
+            stats.model_opaque_draw_calls,
+            stats.model_blended_draw_calls,
+            stats.model_shadow_draw_calls,
+            stats.model_instances_drawn,
+            stats.model_triangles_drawn,
+            stats.model_blended_triangles_drawn,
+            stats.model_shadow_triangles,
+        );
+
+        self.stats_window_start = Instant::now();
+        self.stats_frames = 0;
+        self.stats_update_frames = 0;
+        self.stats_update_ns = 0;
+        self.stats_fixed_ns = 0;
+        self.stats_variable_ns = 0;
+        self.stats_render_ns = 0;
     }
 
     /// Handle window events

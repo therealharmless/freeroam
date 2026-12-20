@@ -1,15 +1,16 @@
 //! Hand-modelled region layout for the first FreeRoam map.
 //!
-//! The region sits on the dry plateau around the player spawn `(26, 113)` and the
-//! test hill near `(20, 140)`. All road waypoints are resampled at a fixed step and
-//! snapped to the same procedural heightmap the terrain renderer and physics world use.
+//! The region sits on dry ground around the player spawn `(26, 113)` and the test
+//! hill near `(20, 140)`. All road waypoints are resampled at a fixed step and snapped
+//! to the active heightmap sampler (real elevation or the procedural fallback) that
+//! the terrain renderer and physics world use.
 
 use crate::graphics::terrain::HeightmapSampler;
 use glam::{Vec2, Vec3};
 
 pub const REGION_TILE_SIZE: f32 = 256.0;
 pub const REGION_HEIGHT_SCALE: f32 = 250.0;
-pub const REGION_WATER_LEVEL: f32 = 45.0;
+pub const REGION_WATER_LEVEL: f32 = crate::graphics::terrain::PROCEDURAL_SEA_LEVEL;
 /// Distance between sampled road points in meters.
 pub const ROAD_SAMPLE_STEP: f32 = 8.0;
 
@@ -652,7 +653,7 @@ impl RegionLayout {
     }
 }
 
-/// Build the default region layout from the standard terrain configuration.
+/// Build the default region layout from the procedural fallback terrain.
 pub fn default_region_layout() -> RegionLayout {
     let sampler = HeightmapSampler::new(REGION_TILE_SIZE, REGION_HEIGHT_SCALE);
     RegionLayout::new(&sampler)
