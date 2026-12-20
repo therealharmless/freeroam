@@ -203,13 +203,21 @@ impl CharacterController {
         }
 
         // Move the capsule with collide-and-slide
-        let desired = (self.horizontal_velocity + Vec3::Y * self.vertical_velocity) * dt;
+        let wanted_horizontal = self.horizontal_velocity;
+        let desired = (wanted_horizontal + Vec3::Y * self.vertical_velocity) * dt;
         let movement = physics_world.move_character(self.body_id, &self.controller, &self.shape, desired, dt);
 
-        // Real velocity from the actual movement (stops at walls and floors)
+        // Keep the wanted horizontal velocity on walkable ground. Projecting movement onto a slope
+        // lowers its horizontal part, and feeding that back would slow uphill walking. Only use
+        // the actual movement when airborne or when a wall blocks progress.
         self.on_ground = movement.grounded;
         let actual_horizontal = Vec3::new(movement.translation.x, 0.0, movement.translation.z) / dt;
-        self.horizontal_velocity = actual_horizontal;
+        let moves_along_wanted = actual_horizontal.dot(wanted_horizontal) > 0.0;
+        self.horizontal_velocity = if self.on_ground && moves_along_wanted {
+            wanted_horizontal
+        } else {
+            actual_horizontal
+        };
         if movement.grounded && self.vertical_velocity < 0.0 {
             self.vertical_velocity = 0.0;
             self.ground_normal = Vec3::Y;

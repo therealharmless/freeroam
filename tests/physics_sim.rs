@@ -201,8 +201,8 @@ fn character_walks_up_and_down_walkable_slope_and_stops() {
     let after_up = previous;
     let up_distance = before_up.x - after_up.x;
     let up_rise = after_up.y - before_up.y;
-    assert!(up_distance > 0.5, "character should walk uphill, moved {up_distance:.2} m");
-    assert!(up_rise > 0.25, "character should rise uphill, rose {up_rise:.2} m");
+    assert!(up_distance > 6.0, "character should walk uphill, moved {up_distance:.2} m");
+    assert!(up_rise > 3.0, "character should rise uphill, rose {up_rise:.2} m");
 
     // Release input on the slope: stop quickly, then stay still and grounded
     let release_up = character.position(&world);
