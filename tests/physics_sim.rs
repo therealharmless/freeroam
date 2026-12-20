@@ -149,6 +149,57 @@ fn character_stays_still_on_walkable_slope() {
 }
 
 #[test]
+fn character_slides_down_slope_steeper_than_climb_limit() {
+    let config = CharacterConfig::default();
+    let angle = 60.0_f32.to_radians();
+    assert!(angle > config.max_slope_angle, "test slope must be steeper than the climb limit");
+
+    // Tilt the top face through the origin so the character lands on the slope and +X is downhill
+    let rotation = Quat::from_rotation_z(-angle);
+    let normal = rotation * Vec3::Y;
+    let thickness = 1.0_f32;
+    let mut world = PhysicsWorld::new(PhysicsConfig::default()).unwrap();
+    world.create_static_body(
+        Shape::r#box(Vec3::new(50.0, thickness, 50.0)),
+        -normal * thickness,
+        rotation,
+        PhysicsLayer::Static,
+    );
+    let mut character = CharacterController::new(
+        &mut world,
+        config,
+        Vec3::new(0.0, 1.0, 0.0),
+        Quat::IDENTITY,
+    )
+    .unwrap();
+    let dt = 1.0 / 60.0;
+    let idle = CharacterInput::default();
+
+    // Fall onto the steep slope and let the character start sliding
+    for _ in 0..30 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+    }
+    let before = character.position(&world);
+
+    // Stay idle for 3 seconds: the character must keep sliding down, not stick
+    for _ in 0..180 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+    }
+    let after = character.position(&world);
+    let downhill = after.x - before.x;
+    let drop = before.y - after.y;
+    assert!(
+        downhill > 0.5,
+        "character should slide downhill on a {:.0} degree slope, moved {:.3} m",
+        angle.to_degrees(),
+        downhill
+    );
+    assert!(drop > 0.5, "character should move down the steep slope, dropped {:.3} m", drop);
+}
+
+#[test]
 fn vehicle_accelerates_on_flat_ground() {
     let mut world = flat_world(600.0);
     let cfg = VehicleConfig::default();
