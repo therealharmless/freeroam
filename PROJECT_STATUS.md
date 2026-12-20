@@ -1,7 +1,7 @@
 # FreeRoam - Project Status
 
-**Last Updated**: 2026-12-19
-**Status**: Test scene rendering with shadows working
+**Last Updated**: 2026-12-20
+**Status**: Phase 2 physics complete; first region map model and generated road/sign textures ready
 **Platform**: Windows 11, AMD Radeon RX 7800 XT, DX12 backend
 
 ---
@@ -16,7 +16,9 @@ FreeRoam is a GTA-inspired open-world game and engine in Rust using wgpu and win
 - Post-processing chain: FXAA, bloom (extract, two blur pairs), final tonemap and grade pass
 - Procedural terrain with LOD tiles, biome blending and frustum culling
 - ECS module with custom component storage
-- Frameworks and stubs for physics, AI, audio, world streaming and assets
+- Working Rapier3D physics: character, ragdoll, vehicle, layers, sensors and queries
+- First region map model (roads, junctions, signs) with generated road and highway-sign textures and a top-down preview map
+- Frameworks and stubs for AI, audio, world streaming and parts of the asset pipeline
 
 See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/SHADOWS.md](docs/SHADOWS.md) for full detail.
 
@@ -64,10 +66,11 @@ See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [do
 | Terrain rendering | Working: LOD tiles, biome blending, frustum culling, sun shadows |
 | Debug overlay | Working: egui overlay |
 | ECS | Framework with custom component storage |
-| Physics | Working: Rapier3D world, terrain heightfield collider, dynamic/kinematic bodies, rays and shape casts |
-| Character controller | Working: Rapier kinematic character controller with collide-and-slide, gravity, jump and crouch speed |
-| Vehicle physics | Working: dynamic chassis box, 4 raycast suspension wheels, tire grip, throttle/brake/steer, auto gearbox |
-| World map | Working: height/water queries and chunk streaming (256 m chunks, 65 x 65 grid, radius 2 around the focus) |
+| Physics | Working: Rapier3D world, terrain heightfield collider, dynamic/kinematic bodies, collision layers and sensor volumes, substepping, layer-filtered rays/sphere/shape queries, spherical joints |
+| Character controller | Working: Rapier kinematic character controller with collide-and-slide, gravity, jump, real crouching capsule with headroom check, active toggle, impulse velocity and a 6-part jointed ragdoll |
+| Vehicle physics | Working: dynamic chassis box, 4 raycast suspension wheels, Pacejka lateral tire forces, traction-limited rear drive, brakes and handbrake, reverse, manual shifts (Q/E), auto gearbox, clutch and tire slip data |
+| World map | Working: height/water queries and chunk streaming (256 m chunks, 65 x 65 grid, radius 2 around the focus); first region layout with 11 roads, 23 junctions and 8 signs |
+| Map assets | Generated road/sign textures in `assets/textures/` and preview in `assets/maps/`; loaded at startup by the asset manager |
 | AI | Framework: behavior trees and agent types |
 | Audio | Stub: mixer and spatial types, no playback |
 | World streaming / vegetation / weather | `WorldMap` streams chunks around the camera; vegetation and weather are data structures and helpers |
@@ -118,7 +121,7 @@ freeroam/
     │   ├── debug.rs             # Debug line / box / sphere types
     │   └── mod.rs
     ├── assets/                  # AssetManager, glTF loader, texture helpers
-    ├── physics/                 # Physics world, vehicle and character stubs
+    ├── physics/                 # Rapier3D physics world, character, ragdoll, vehicle
     ├── ai/                      # Behavior trees, pedestrians, drivers, police, navmesh
     ├── gameplay/                # Player controller, 5-star wanted system
     ├── world/                   # Streaming, chunks, LOD, vegetation, weather
@@ -230,8 +233,8 @@ cargo run --release --bin freeroam
 5. **Unused config fields** - `shadow_map_size` (the terrain uses a fixed 4096 map) and some debug flags are not read by the renderer
 
 ### Gameplay and content
-6. **Physics not integrated** - stubs only
-7. **Asset loading incomplete** - glTF loader is partial
+6. **Map layout not in the 3D scene yet** - roads, junctions, signs and textures are data and image files; road ribbon meshes, sign models and road colliders are not built or rendered yet
+7. **Asset loading incomplete** - glTF loader is partial; PNG texture loading works and the road/sign textures preload at startup
 8. **World streaming, vegetation, weather** - data structures and helpers only
 9. **AI and wanted system** - frameworks only
 10. **Audio** - mixer and spatial types only
@@ -249,23 +252,24 @@ cargo run --release --bin freeroam
 3. **Water pass** - done: `WaterRenderer` rewritten to match the water shaders and drawn in the transparent pass
 4. **Warning cleanup** - done: 0 code warnings, `cascade_count` removed
 
-### Phase 2: Physics and gameplay
-5. **Integrate Rapier3D** - done: `PhysicsWorld` uses Rapier3D 0.36, terrain heightfield collider, fixed step in `App::fixed_update`
-6. **Vehicle physics** - done: arcade driving on a dynamic chassis with 4 raycast suspension wheels (`src/physics/vehicle.rs`)
-7. **Character controller** - done: Rapier kinematic character controller (`src/physics/character.rs`)
-8. **Player integration** - done on foot and in a car: `Player` spawns on the terrain, WASD + mouse + Space/Shift/C drive the character, a third-person camera follows it, and an orange marker box shows the player position. A parked blue car box sits near the spawn point; press F next to it to get in and drive (W/S throttle and brake, A/D steer), press F again to step out on the left side
+### Phase 2: Physics and gameplay (done)
+5. **Integrate Rapier3D** - done: `PhysicsWorld` uses Rapier3D 0.36, terrain heightfield collider, fixed step in `App::fixed_update`, real collision groups per `PhysicsLayer`, water/trigger sensors, substeps (`step(dt, collision_steps)`), layer-filtered ray/sphere/shape queries, exact collider mass and spherical joints
+6. **Vehicle physics** - done: dynamic chassis with 4 raycast suspension wheels, spring/damper, Pacejka lateral tire forces, traction-limited rear drive, engine torque curve, brakes, handbrake, reverse, clutch, manual gearbox (Q/E) and auto gearbox, with wheel slip ratios/angles (`src/physics/vehicle.rs`)
+7. **Character controller** - done: Rapier kinematic controller with collide-and-slide, slope walking, jump, real crouch capsule with ceiling headroom check, active toggle for vehicles, impulse velocity and a 6-part jointed ragdoll that cleans up (`src/physics/character.rs`)
+8. **Player integration** - done on foot and in a car: `Player` spawns on the terrain, WASD + mouse + Space/Shift/C drive the character, a third-person camera follows it, and an orange marker box shows the player position. A parked blue car box sits near the spawn point; press F next to it to get in and drive (W/S throttle and brake, A/D steer, Space handbrake, Q/E shift down/up), press F again to step out on the left side
 
-### Phase 3: World and AI
-9. **World streaming** - started: `WorldMap` (`src/world/map.rs`) loads and unloads height/water chunks around the camera; terrain tile meshing and physics colliders are not streamed yet
-10. **Navigation mesh** - Recast/Detour or custom
-11. **AI behavior trees** - pedestrian, driver and police logic
-12. **Wanted system** - police spawning, pursuit, escalation
+### Phase 3: World, map and AI
+9. **Region map modelling** - started: `RegionLayout` (`src/world/map_layout.rs`) models a region around spawn/test hill with Vista Highway FR-101 (4-lane loop), 4 arterials, 5 local streets, 1 dirt track, 23 junctions, 3 exits and 8 signs (guide, exit, route shield, speed limit, street name). Road/sign textures are generated in `assets/textures/` and a preview map in `assets/maps/`; see [docs/MAP.md](docs/MAP.md)
+10. **World streaming** - started: `WorldMap` (`src/world/map.rs`) loads and unloads height/water chunks around the camera; terrain tile meshing, road/sign geometry and physics colliders are not streamed yet
+11. **Navigation mesh** - Recast/Detour or custom
+12. **AI behavior trees** - pedestrian, driver and police logic
+13. **Wanted system** - police spawning, pursuit, escalation
 
 ### Phase 4: Content and polish
-13. **Asset pipeline** - full glTF loading and a material system
-14. **Vegetation system** - procedural placement, instancing
-15. **Weather and time of day** - dynamic sky, precipitation
-16. **Audio** - spatial audio, vehicle sounds, ambience
+14. **Asset pipeline** - full glTF loading and a material system; generated map textures already load through `TextureLoader`
+15. **Vegetation system** - procedural placement, instancing
+16. **Weather and time of day** - dynamic sky, precipitation
+17. **Audio** - spatial audio, vehicle sounds, ambience
 
 ---
 
@@ -339,4 +343,4 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation cargo run --bin freeroam
 
 The engine boots into the test scene and renders it with forward PBR into an HDR target, 4x MSAA resolved before FXAA, procedural terrain, one sun shadow map (4096 x 4096, 800 m box, soft edge), a water plane in the transparent pass, and the full post-processing chain. Cubes cast and receive shadows.
 
-Phase 1 (core rendering) is complete. The next step is Phase 2: physics integration with Rapier3D. The codebase compiles with 0 errors and 0 project code warnings (3 build warnings come from the parent workspace manifest and the `noise` crate).
+Phase 1 (core rendering) and Phase 2 (physics and gameplay) are complete. Phase 3 has started with the first region map layout and generated road/sign textures. The next steps are to build road ribbon and sign meshes from the layout, place them on the terrain in the 3D scene, and add matching collision shapes.

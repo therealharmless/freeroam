@@ -18,12 +18,13 @@ Many gameplay systems are stubs or early frameworks. See [PROJECT_STATUS.md](PRO
 - **Water**: a large radial water plane with Gerstner waves, alpha blended in the transparent pass, at world height 45 (fills the low valleys around the test hill).
 - **Sky**: full-screen sky pass (`shaders/sky.vert.wgsl`, `shaders/sky.frag.wgsl`).
 - **Post-processing**: FXAA, bloom, and a final tonemap/grade pass.
+- **Physics**: working Rapier3D world, on-foot character controller, 6-part ragdoll, arcade vehicle physics, collision layers, sensors and queries (`src/physics/`).
+- **Gameplay**: third-person player on foot and in a car, with a follow camera and movable player/car markers.
+- **Map model and assets**: first region layout with 11 roads, 23 junctions and 8 signs (`src/world/map_layout.rs`), generated road and highway-sign textures in `assets/textures/`, and a top-down preview in `assets/maps/`. See [docs/MAP.md](docs/MAP.md).
 - **Debug overlay**: egui-based overlay (FPS and frame stats).
-- **Camera**: free camera controlled by mouse and keyboard.
 
 ### Early frameworks and stubs
 
-- **Physics**: stubbed (`src/physics/`).
 - **Audio**: mixer and spatial types, no playback yet (`src/audio/`).
 - **AI**: behavior trees and agent types (`src/ai/`).
 - **World streaming, vegetation, weather**: data structures and helpers (`src/world/`).
@@ -55,10 +56,13 @@ Set `RUST_LOG` to change log output, for example `RUST_LOG=warn`.
 
 | Input | Action |
 |-------|--------|
-| W / A / S / D or arrow keys | Move camera |
+| W / A / S / D or arrow keys | Move the character; drive (throttle/brake/steer) in a car |
 | Mouse | Look around (cursor is captured at start) |
-| Space / C or Ctrl | Move camera up / down |
-| Shift | Move faster |
+| Space | Jump on foot; handbrake in a car |
+| C or Ctrl | Crouch on foot |
+| Shift | Sprint on foot |
+| F | Enter or exit the parked car when close |
+| Q / E | Manual shift down / up in a car (takes over the auto gearbox) |
 | Esc | Release or capture the mouse cursor |
 | F1 | Toggle FPS display |
 | F2 | Toggle wireframe |
@@ -86,9 +90,11 @@ src/
   world/             Streaming, chunks, LOD, vegetation, weather
   gameplay/          Player and wanted system
   ai/                Behavior trees, pedestrians, drivers, police, navmesh
-  physics/           Physics world and character/vehicle stubs
+  physics/           Rapier3D world, character, ragdoll, vehicle
   audio/             Mixer, spatial audio, sources
   assets/            glTF and texture helpers
+examples/             Reusable generators (map assets)
+assets/               Generated textures, signs and map preview
   ecs/               Components, resources, systems
   ui/                Debug overlay
   utils/             Noise
@@ -101,11 +107,12 @@ PROJECT_STATUS.md    Dated status and notes for each system
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): module map, frame flow, render passes, bind groups and shaders.
 - [docs/SHADOWS.md](docs/SHADOWS.md): sun shadow map, filtering, bias and the test-scene check.
+- [docs/MAP.md](docs/MAP.md): first region map layout, roads, signs, textures and regeneration command.
 - [PROJECT_STATUS.md](PROJECT_STATUS.md): current state, known issues and next steps.
 
 ## Known limitations
 
-- Physics is not integrated.
+- The map layout, roads and signs are data and image assets only; they are not rendered or given physics colliders in the 3D scene yet.
 - The sun shadow map covers an 800 m box fitted around the camera.
   Things outside the box are lit. The shadow fades out near the box edge.
 - Water uses placeholder textures (flat normal maps, no foam, no caustics, simple reflection gradient).

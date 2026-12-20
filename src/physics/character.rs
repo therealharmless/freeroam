@@ -96,10 +96,10 @@ pub struct CharacterController {
     ground_velocity: Vec3,
     vertical_velocity: f32,
     jump_cooldown: f32,
-    #[allow(dead_code)]
-    crouch_transition: f32,
-    target_height: f32,
     current_height: f32,
+    crouched: bool,
+    active: bool,
+    ragdoll: Option<Ragdoll>,
 }
 
 impl CharacterController {
@@ -113,11 +113,10 @@ impl CharacterController {
         info!("Creating character controller at {:?}", position);
 
         let height = config.height;
-        let _crouch_height = config.crouch_height;
-        let shape = Shape::capsule(config.capsule_half_height, config.radius);
+        let shape = Self::capsule_shape(&config, height);
         let controller = default_character_controller(config.max_slope_angle, config.step_height);
         let normal_nudge_factor = controller.normal_nudge_factor;
-        let center = position + Vec3::Y * Self::center_offset(&config);
+        let center = position + Vec3::Y * (height * 0.5);
         let body_id = physics_world.create_kinematic_body(
             shape.clone(),
             center,
@@ -140,20 +139,55 @@ impl CharacterController {
             ground_velocity: Vec3::ZERO,
             vertical_velocity: 0.0,
             jump_cooldown: 0.0,
-            crouch_transition: 0.0,
-            target_height: height,
             current_height: height,
+            crouched: false,
+            active: true,
+            ragdoll: None,
         })
     }
 
-    /// Height of the capsule center above the feet
-    fn center_offset(config: &CharacterConfig) -> f32 {
-        config.capsule_half_height + config.radius
+    /// Capsule shape for a total standing or crouched height.
+    fn capsule_shape(config: &CharacterConfig, height: f32) -> ShapeRef {
+        let half_height = (height * 0.5 - config.radius).max(0.05);
+        Shape::capsule(half_height, config.radius)
+    }
+
+    /// Height of the capsule center above the feet.
+    fn center_offset(&self) -> f32 {
+        self.current_height * 0.5
+    }
+
+    /// True when the capsule can grow back to full height without hitting a ceiling.
+    fn can_stand(&self, physics_world: &PhysicsWorld) -> bool {
+        let feet = self.position(physics_world);
+        let shape = Self::capsule_shape(&self.config, self.config.height);
+        let rotation = self.rotation(physics_world);
+        let center = feet + Vec3::Y * (self.config.height * 0.5 + 0.02);
+        !physics_world.shape_intersects(&shape, center, rotation, Some(self.body_id), None)
+    }
+
+    /// Resize the capsule while keeping the feet at the same world point.
+    fn set_crouched(&mut self, physics_world: &mut PhysicsWorld, crouched: bool) {
+        let feet = self.position(physics_world);
+        let height = if crouched { self.config.crouch_height } else { self.config.height };
+        let shape = Self::capsule_shape(&self.config, height);
+        let rotation = self.rotation(physics_world);
+        let center = feet + Vec3::Y * (height * 0.5);
+        physics_world.set_collider_shape(self.body_id, &shape);
+        physics_world.set_body_transform(self.body_id, center, rotation);
+        self.shape = shape;
+        self.current_height = height;
+        self.crouched = crouched;
     }
 
     /// Update character controller with collide-and-slide movement and gravity.
     pub fn update(&mut self, physics_world: &mut PhysicsWorld, dt: f32, input: CharacterInput) {
-        if dt <= 0.0 {
+        if dt <= 0.0 || !self.active {
+            return;
+        }
+        if self.ragdoll.is_some() {
+            self.previous_state = self.state;
+            self.state = CharacterState::Ragdoll;
             return;
         }
         self.was_on_ground = self.on_ground;
@@ -162,10 +196,12 @@ impl CharacterController {
             self.jump_cooldown -= dt;
         }
 
-        self.target_height = if input.crouch { self.config.crouch_height } else { self.config.height };
-        let height_diff = self.target_height - self.current_height;
-        self.current_height += height_diff * 10.0 * dt;
-        self.current_height = self.current_height.clamp(self.config.crouch_height, self.config.height);
+        // Crouch changes the real capsule size. Stand up only when there is headroom.
+        if input.crouch && !self.crouched {
+            self.set_crouched(physics_world, true);
+        } else if !input.crouch && self.crouched && self.can_stand(physics_world) {
+            self.set_crouched(physics_world, false);
+        }
 
         // Horizontal velocity: accelerate toward the wanted velocity, apply friction when idle
         let target = self.target_velocity(input);
@@ -190,7 +226,7 @@ impl CharacterController {
         self.controller.normal_nudge_factor = if standing_still { 0.0 } else { self.normal_nudge_factor };
 
         // Vertical velocity: gravity, or jump from the ground. No jumping while crouched.
-        if input.jump && !input.crouch && self.on_ground && self.jump_cooldown <= 0.0 {
+        if input.jump && !self.crouched && !input.crouch && self.on_ground && self.jump_cooldown <= 0.0 {
             self.vertical_velocity = (2.0 * -self.config.gravity * self.config.jump_height).sqrt();
             self.on_ground = false;
             self.jump_cooldown = 0.1;
@@ -235,9 +271,9 @@ impl CharacterController {
     /// Wanted horizontal velocity from input and camera yaw
     fn target_velocity(&self, input: CharacterInput) -> Vec3 {
         let mut target_speed = self.config.max_speed;
-        if input.crouch {
+        if self.crouched {
             target_speed *= self.config.crouch_speed_multiplier;
-        } else if input.sprint && !input.crouch {
+        } else if input.sprint {
             target_speed *= self.config.sprint_speed_multiplier;
         }
 
@@ -260,7 +296,7 @@ impl CharacterController {
             self.state = CharacterState::Falling;
         } else if !self.was_on_ground && self.on_ground {
             self.state = CharacterState::Landing;
-        } else if input.crouch {
+        } else if self.crouched {
             if input.move_direction.length_squared() > 0.01 {
                 self.state = CharacterState::CrouchWalking;
             } else {
@@ -279,7 +315,7 @@ impl CharacterController {
     pub fn position(&self, physics_world: &PhysicsWorld) -> Vec3 {
         physics_world
             .get_body_transform(self.body_id)
-            .map(|(p, _)| p - Vec3::Y * Self::center_offset(&self.config))
+            .map(|(p, _)| p - Vec3::Y * self.center_offset())
             .unwrap_or(Vec3::ZERO)
     }
 
@@ -290,10 +326,48 @@ impl CharacterController {
 
     /// Set character position (teleport). `position` is the feet position.
     pub fn set_position(&mut self, physics_world: &mut PhysicsWorld, position: Vec3) {
-        let center = position + Vec3::Y * Self::center_offset(&self.config);
+        let center = position + Vec3::Y * self.center_offset();
         physics_world.set_body_transform(self.body_id, center, Quat::IDENTITY);
         self.horizontal_velocity = Vec3::ZERO;
         self.vertical_velocity = 0.0;
+    }
+
+    /// Enable or disable the character body without changing the state (used while driving).
+    pub fn set_active(&mut self, physics_world: &mut PhysicsWorld, active: bool) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        physics_world.set_body_enabled(self.body_id, active);
+        self.horizontal_velocity = Vec3::ZERO;
+        self.vertical_velocity = 0.0;
+        if active {
+            self.on_ground = false;
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// True while crouched (also true when a ceiling blocks standing up).
+    pub fn is_crouched(&self) -> bool {
+        self.crouched
+    }
+
+    /// Current capsule height in meters.
+    pub fn height(&self) -> f32 {
+        self.current_height
+    }
+
+    /// True while a ragdoll body set is active.
+    pub fn is_ragdoll(&self) -> bool {
+        self.ragdoll.is_some()
+    }
+
+    /// Access the active ragdoll, if any.
+    pub fn ragdoll(&self) -> Option<&Ragdoll> {
+        self.ragdoll.as_ref()
     }
 
     /// Get current state
@@ -316,82 +390,132 @@ impl CharacterController {
         self.body_id
     }
 
-    /// Apply external impulse
+    /// Apply external impulse. On foot this changes character velocity; in ragdoll
+    /// mode it pushes the ragdoll parts.
     pub fn apply_impulse(&mut self, physics_world: &mut PhysicsWorld, impulse: Vec3) {
-        let pos = self.position(physics_world);
-        physics_world.apply_impulse(self.body_id, impulse, pos);
+        if let Some(ragdoll) = &self.ragdoll {
+            let center = self.position(physics_world) + Vec3::Y * 1.0;
+            ragdoll.apply_impulse(physics_world, impulse, center);
+            return;
+        }
+        let mass = self.config.mass.max(1.0);
+        self.horizontal_velocity += Vec3::new(impulse.x, 0.0, impulse.z) / mass;
+        self.vertical_velocity += impulse.y / mass;
+        if impulse.y > 0.0 {
+            self.on_ground = false;
+        }
     }
 
-    /// Start ragdoll mode
-    pub fn enable_ragdoll(&mut self, _physics_world: &mut PhysicsWorld) {
-        self.state = CharacterState::Ragdoll;
+    /// Start ragdoll mode: spawn jointed dynamic parts and disable the kinematic capsule.
+    pub fn enable_ragdoll(&mut self, physics_world: &mut PhysicsWorld) {
+        if self.ragdoll.is_some() {
+            return;
+        }
+        let feet = self.position(physics_world);
+        let rotation = self.rotation(physics_world);
+        match Ragdoll::new(physics_world, self.config.clone(), feet, rotation) {
+            Ok(ragdoll) => {
+                self.ragdoll = Some(ragdoll);
+                physics_world.set_body_enabled(self.body_id, false);
+                self.horizontal_velocity = Vec3::ZERO;
+                self.vertical_velocity = 0.0;
+                self.on_ground = false;
+                self.previous_state = self.state;
+                self.state = CharacterState::Ragdoll;
+            }
+            Err(e) => tracing::error!("Failed to create ragdoll: {e}"),
+        }
     }
 
-    /// Stop ragdoll mode
-    pub fn disable_ragdoll(&mut self, _physics_world: &mut PhysicsWorld) {
+    /// Stop ragdoll mode: remove the ragdoll parts and put the capsule at the torso.
+    pub fn disable_ragdoll(&mut self, physics_world: &mut PhysicsWorld) {
+        if let Some(ragdoll) = self.ragdoll.take() {
+            let torso = ragdoll.root_position(physics_world).unwrap_or_else(|| self.position(physics_world) + Vec3::Y);
+            // Put the capsule at the torso's horizontal position and height, then let it settle.
+            let feet = torso;
+            ragdoll.remove(physics_world);
+            self.crouched = false;
+            self.current_height = self.config.height;
+            self.shape = Self::capsule_shape(&self.config, self.current_height);
+            physics_world.set_collider_shape(self.body_id, &self.shape);
+            let center = feet + Vec3::Y * (self.current_height * 0.5);
+            physics_world.set_body_transform(self.body_id, center, Quat::IDENTITY);
+            physics_world.set_body_enabled(self.body_id, true);
+            self.horizontal_velocity = Vec3::ZERO;
+            self.vertical_velocity = 0.0;
+            self.on_ground = false;
+        }
         self.state = CharacterState::Idle;
     }
 }
 
-/// Ragdoll system for character physics (stubbed)
-#[allow(dead_code)]
+/// Jointed ragdoll made of six dynamic body parts.
 pub struct Ragdoll {
     body_parts: Vec<RagdollBodyPart>,
+    joints: Vec<crate::physics::world::JointID>,
     root_body: BodyID,
+    total_mass: f32,
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 struct RagdollBodyPart {
     body_id: BodyID,
     name: String,
-    local_transform: Mat4,
+    mass: f32,
 }
 
 impl Ragdoll {
-    pub fn new(physics_world: &mut PhysicsWorld, _character_config: CharacterConfig, position: Vec3, rotation: Quat) -> Result<Self> {
-        info!("Creating ragdoll at {:?} (stubbed)", position);
-        let mut body_parts = Vec::new();
+    pub fn new(physics_world: &mut PhysicsWorld, character_config: CharacterConfig, position: Vec3, rotation: Quat) -> Result<Self> {
+        info!("Creating ragdoll at {:?}", position);
+        let mass_scale = (character_config.mass / 80.0).max(0.1);
+        let torso_center = position + rotation * Vec3::new(0.0, 1.0, 0.0);
 
-        // Head
+        let torso_shape = Shape::capsule(0.30, 0.20);
+        let torso_id = physics_world.create_dynamic_body(torso_shape, torso_center, rotation, PhysicsLayer::Ragdoll, 40.0 * mass_scale);
         let head_shape = Shape::sphere(0.15);
-        let head_id = physics_world.create_dynamic_body(head_shape, position + Vec3::Y * 1.5, rotation, PhysicsLayer::Ragdoll, 5.0);
-        body_parts.push(RagdollBodyPart { body_id: head_id, name: "Head".to_string(), local_transform: Mat4::from_translation(Vec3::Y * 0.3) });
+        let head_id = physics_world.create_dynamic_body(head_shape, position + rotation * Vec3::new(0.0, 1.65, 0.0), rotation, PhysicsLayer::Ragdoll, 6.0 * mass_scale);
+        let arm_shape = Shape::capsule(0.25, 0.08);
+        let larm_id = physics_world.create_dynamic_body(arm_shape.clone(), position + rotation * Vec3::new(-0.38, 1.09, 0.0), rotation, PhysicsLayer::Ragdoll, 5.0 * mass_scale);
+        let rarm_id = physics_world.create_dynamic_body(arm_shape, position + rotation * Vec3::new(0.38, 1.09, 0.0), rotation, PhysicsLayer::Ragdoll, 5.0 * mass_scale);
+        let leg_shape = Shape::capsule(0.35, 0.10);
+        let lleg_id = physics_world.create_dynamic_body(leg_shape.clone(), position + rotation * Vec3::new(-0.14, 0.45, 0.0), rotation, PhysicsLayer::Ragdoll, 12.0 * mass_scale);
+        let rleg_id = physics_world.create_dynamic_body(leg_shape, position + rotation * Vec3::new(0.14, 0.45, 0.0), rotation, PhysicsLayer::Ragdoll, 12.0 * mass_scale);
 
-        // Torso
-        let torso_shape = Shape::capsule(0.4, 0.2);
-        let torso_id = physics_world.create_dynamic_body(torso_shape, position + Vec3::Y * 1.0, rotation, PhysicsLayer::Ragdoll, 40.0);
-        body_parts.push(RagdollBodyPart { body_id: torso_id, name: "Torso".to_string(), local_transform: Mat4::IDENTITY });
+        let mut joints = Vec::new();
+        let mut link = |body2: BodyID, anchor1: Vec3, anchor2: Vec3| {
+            if let Some(joint) = physics_world.create_spherical_joint(torso_id, body2, anchor1, anchor2) {
+                joints.push(joint);
+            }
+        };
+        link(head_id, Vec3::new(0.0, 0.50, 0.0), Vec3::new(0.0, -0.15, 0.0));
+        link(larm_id, Vec3::new(-0.25, 0.42, 0.0), Vec3::new(0.13, 0.33, 0.0));
+        link(rarm_id, Vec3::new(0.25, 0.42, 0.0), Vec3::new(-0.13, 0.33, 0.0));
+        link(lleg_id, Vec3::new(-0.14, -0.10, 0.0), Vec3::new(0.0, 0.45, 0.0));
+        link(rleg_id, Vec3::new(0.14, -0.10, 0.0), Vec3::new(0.0, 0.45, 0.0));
 
-        // Left arm
-        let larm_shape = Shape::capsule(0.3, 0.08);
-        let larm_id = physics_world.create_dynamic_body(larm_shape, position + Vec3::new(-0.5, 1.2, 0.0), rotation, PhysicsLayer::Ragdoll, 3.0);
-        body_parts.push(RagdollBodyPart { body_id: larm_id, name: "LeftArm".to_string(), local_transform: Mat4::from_translation(Vec3::new(-0.3, 0.3, 0.0)) });
-
-        // Right arm
-        let rarm_shape = Shape::capsule(0.3, 0.08);
-        let rarm_id = physics_world.create_dynamic_body(rarm_shape, position + Vec3::new(0.5, 1.2, 0.0), rotation, PhysicsLayer::Ragdoll, 3.0);
-        body_parts.push(RagdollBodyPart { body_id: rarm_id, name: "RightArm".to_string(), local_transform: Mat4::from_translation(Vec3::new(0.3, 0.3, 0.0)) });
-
-        // Left leg
-        let lleg_shape = Shape::capsule(0.4, 0.1);
-        let lleg_id = physics_world.create_dynamic_body(lleg_shape, position + Vec3::new(-0.2, 0.4, 0.0), rotation, PhysicsLayer::Ragdoll, 8.0);
-        body_parts.push(RagdollBodyPart { body_id: lleg_id, name: "LeftLeg".to_string(), local_transform: Mat4::from_translation(Vec3::new(-0.1, -0.6, 0.0)) });
-
-        // Right leg
-        let rleg_shape = Shape::capsule(0.4, 0.1);
-        let rleg_id = physics_world.create_dynamic_body(rleg_shape, position + Vec3::new(0.2, 0.4, 0.0), rotation, PhysicsLayer::Ragdoll, 8.0);
-        body_parts.push(RagdollBodyPart { body_id: rleg_id, name: "RightLeg".to_string(), local_transform: Mat4::from_translation(Vec3::new(0.1, -0.6, 0.0)) });
+        let body_parts = vec![
+            RagdollBodyPart { body_id: head_id, name: "Head".to_string(), mass: 6.0 * mass_scale },
+            RagdollBodyPart { body_id: torso_id, name: "Torso".to_string(), mass: 40.0 * mass_scale },
+            RagdollBodyPart { body_id: larm_id, name: "LeftArm".to_string(), mass: 5.0 * mass_scale },
+            RagdollBodyPart { body_id: rarm_id, name: "RightArm".to_string(), mass: 5.0 * mass_scale },
+            RagdollBodyPart { body_id: lleg_id, name: "LeftLeg".to_string(), mass: 12.0 * mass_scale },
+            RagdollBodyPart { body_id: rleg_id, name: "RightLeg".to_string(), mass: 12.0 * mass_scale },
+        ];
+        let total_mass = body_parts.iter().map(|p| p.mass).sum();
 
         Ok(Self {
             body_parts,
+            joints,
             root_body: torso_id,
+            total_mass,
         })
     }
 
+    /// Apply a total impulse spread across the parts by mass.
     pub fn apply_impulse(&self, physics_world: &mut PhysicsWorld, impulse: Vec3, position: Vec3) {
         for part in &self.body_parts {
-            physics_world.apply_impulse(part.body_id, impulse, position);
+            let share = impulse * (part.mass / self.total_mass.max(0.01));
+            physics_world.apply_impulse(part.body_id, share, position);
         }
     }
 
@@ -402,6 +526,8 @@ impl Ragdoll {
                 let pos = transform.w_axis.xyz();
                 let rot = Quat::from_mat4(&transform);
                 physics_world.set_body_transform(part.body_id, pos, rot);
+                physics_world.set_linear_velocity(part.body_id, Vec3::ZERO);
+                physics_world.set_angular_velocity(part.body_id, Vec3::ZERO);
             }
         }
     }
@@ -414,6 +540,30 @@ impl Ragdoll {
                     .unwrap_or(Mat4::IDENTITY)
             })
             .collect()
+    }
+
+    /// World position of the torso.
+    pub fn root_position(&self, physics_world: &PhysicsWorld) -> Option<Vec3> {
+        physics_world.get_body_transform(self.root_body).map(|(p, _)| p)
+    }
+
+    /// Body handles of all ragdoll parts, in order: head, torso, left arm, right arm, left leg, right leg.
+    pub fn part_bodies(&self) -> Vec<BodyID> {
+        self.body_parts.iter().map(|part| part.body_id).collect()
+    }
+
+    pub fn part_names(&self) -> Vec<&str> {
+        self.body_parts.iter().map(|part| part.name.as_str()).collect()
+    }
+
+    /// Remove the ragdoll's joints and bodies from the physics world.
+    pub fn remove(self, physics_world: &mut PhysicsWorld) {
+        for joint in self.joints {
+            physics_world.remove_joint(joint);
+        }
+        for part in self.body_parts {
+            physics_world.remove_body(part.body_id);
+        }
     }
 }
 

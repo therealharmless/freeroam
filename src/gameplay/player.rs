@@ -219,7 +219,7 @@ impl Player {
         self.vehicle_entry_cooldown = 0.5;
 
         // Disable character physics while driving
-        self.character.enable_ragdoll(physics_world);
+        self.character.set_active(physics_world, false);
         info!("Entered vehicle (distance {:.1} m)", horizontal);
     }
 
@@ -235,7 +235,7 @@ impl Player {
                 vehicle_state.position.z + left.z,
             );
             self.character.set_position(physics_world, feet);
-            self.character.disable_ragdoll(physics_world);
+            self.character.set_active(physics_world, true);
             self.position = feet;
 
             self.is_in_vehicle = false;

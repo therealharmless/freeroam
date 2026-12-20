@@ -221,6 +221,48 @@ pub enum PhysicsLayer {
 }
 
 impl PhysicsLayer {
+    /// Bit for this layer in a layer mask (`1 << layer index`).
+    pub const fn bit(self) -> u32 {
+        1u32 << (self as u8)
+    }
+
+    /// Layer mask helper for raycasts and queries.
+    pub const fn mask(self) -> u64 {
+        self.bit() as u64
+    }
+
+    /// Bit mask of layers that bodies on this layer collide with.
+    pub const fn collision_mask(self) -> u32 {
+        let static_bit = PhysicsLayer::Static.bit();
+        let dynamic_bit = PhysicsLayer::Dynamic.bit();
+        let vehicle_bit = PhysicsLayer::Vehicle.bit();
+        let character_bit = PhysicsLayer::Character.bit();
+        let ragdoll_bit = PhysicsLayer::Ragdoll.bit();
+        let debris_bit = PhysicsLayer::Debris.bit();
+        let solid_world = static_bit | dynamic_bit | vehicle_bit | character_bit | ragdoll_bit | debris_bit;
+        match self {
+            PhysicsLayer::Static => dynamic_bit | vehicle_bit | character_bit | ragdoll_bit | debris_bit,
+            PhysicsLayer::Dynamic => solid_world,
+            PhysicsLayer::Vehicle => solid_world,
+            PhysicsLayer::Character => solid_world,
+            PhysicsLayer::Ragdoll => static_bit | dynamic_bit | vehicle_bit | character_bit | debris_bit,
+            PhysicsLayer::Debris => solid_world,
+            // Water and trigger volumes are sensors: they can be found by queries but do not
+            // block bodies (the sensor flag disables contact resolution).
+            PhysicsLayer::Water | PhysicsLayer::Trigger => solid_world,
+            PhysicsLayer::MaxLayers => 0,
+        }
+    }
+
+    /// Rapier collision groups for a collider on this layer.
+    pub fn collision_groups(self) -> InteractionGroups {
+        InteractionGroups::new(
+            Group::from_bits_truncate(self.bit()),
+            Group::from_bits_truncate(self.collision_mask()),
+            InteractionTestMode::And,
+        )
+    }
+
     pub fn to_object_layer(&self) -> ObjectLayer {
         ObjectLayer(*self as u8)
     }
@@ -240,6 +282,17 @@ impl PhysicsLayer {
 /// Body handle used by the engine. Maps to a Rapier `RigidBodyHandle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BodyID(pub u64);
+
+/// Joint handle used by the engine. Maps to a Rapier `ImpulseJointHandle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct JointID(pub u64);
+
+#[derive(Debug, Clone, Copy)]
+struct JointRecord {
+    handle: ImpulseJointHandle,
+    body1: BodyID,
+    body2: BodyID,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MotionType {
@@ -273,7 +326,9 @@ pub struct PhysicsWorld {
     handles: HashMap<BodyID, RigidBodyHandle>,
     colliders: HashMap<BodyID, ColliderHandle>,
     reverse: HashMap<RigidBodyHandle, BodyID>,
+    joints: HashMap<JointID, JointRecord>,
     next_user_id: u64,
+    next_joint_id: u64,
 }
 
 impl PhysicsWorld {
@@ -291,7 +346,9 @@ impl PhysicsWorld {
             handles: HashMap::new(),
             colliders: HashMap::new(),
             reverse: HashMap::new(),
+            joints: HashMap::new(),
             next_user_id: 1,
+            next_joint_id: 1,
         })
     }
 
@@ -300,13 +357,19 @@ impl PhysicsWorld {
         self.config.gravity
     }
 
-    /// Step the physics simulation.
+    /// Step the physics simulation. `collision_steps` splits one frame into
+    /// smaller substeps so fast bodies are less likely to tunnel.
     pub fn step(&mut self, delta_time: f32, collision_steps: u32) {
-        if delta_time > 0.0 {
-            self.world.integration_parameters.dt = delta_time;
+        let steps = collision_steps.max(1);
+        let sub_dt = if delta_time > 0.0 {
+            delta_time / steps as f32
+        } else {
+            self.world.integration_parameters.dt / steps as f32
+        };
+        self.world.integration_parameters.dt = sub_dt;
+        for _ in 0..steps {
+            self.world.step();
         }
-        let _ = collision_steps;
-        self.world.step();
     }
 
     /// Insert a rigid body with one collider and return both handles.
@@ -321,19 +384,24 @@ impl PhysicsWorld {
         let body: RigidBody = builder.into();
         let body_handle = self.world.bodies.insert(body);
 
-        let _ = mass;
-        let collider = ColliderBuilder::new(shape.0).build();
+        let is_sensor = matches!(layer, PhysicsLayer::Water | PhysicsLayer::Trigger);
+        let mut collider_builder = ColliderBuilder::new(shape.0)
+            .collision_groups(layer.collision_groups())
+            .sensor(is_sensor);
+        if let Some(m) = mass {
+            collider_builder = collider_builder.mass(m.max(0.001));
+        }
+        let collider = collider_builder.build();
         let collider_handle = self.world.colliders.insert_with_parent(collider, body_handle, &mut self.world.bodies);
 
         let id = BodyID(self.next_user_id);
         self.next_user_id += 1;
         let body_meta = PhysicsBody {
             id,
-            user_id: self.next_user_id,
+            user_id: id.0,
             layer,
             motion_type,
         };
-        self.next_user_id += 1;
 
         self.bodies.insert(id, body_meta);
         self.handles.insert(id, body_handle);
@@ -357,10 +425,9 @@ impl PhysicsWorld {
         layer: PhysicsLayer,
         mass: f32,
     ) -> BodyID {
-        let mut builder = RigidBodyBuilder::dynamic().pose(Pose::from_parts(rv(position), rq(rotation)));
-        // Set the total mass directly on the body (collider density is not used for this)
-        builder = builder.additional_mass(mass.max(0.01));
-        self.insert_body(builder, shape, None, layer, MotionType::Dynamic)
+        let builder = RigidBodyBuilder::dynamic().pose(Pose::from_parts(rv(position), rq(rotation)));
+        // Set the collider mass directly so the shape has the requested mass and inertia.
+        self.insert_body(builder, shape, Some(mass.max(0.01)), layer, MotionType::Dynamic)
     }
 
     /// Create a kinematic (position based) body. Used by the character controller.
@@ -369,14 +436,123 @@ impl PhysicsWorld {
         self.insert_body(builder, shape, None, layer, MotionType::Kinematic)
     }
 
-    /// Remove a body (and its collider)
+    /// Remove a body (and its collider and any joints attached to it)
     pub fn remove_body(&mut self, body_id: BodyID) {
+        let attached: Vec<JointID> = self
+            .joints
+            .iter()
+            .filter(|(_, joint)| joint.body1 == body_id || joint.body2 == body_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for joint_id in attached {
+            self.remove_joint(joint_id);
+        }
         if let Some(handle) = self.handles.remove(&body_id) {
             self.world.remove_body(handle);
             self.reverse.remove(&handle);
         }
         self.colliders.remove(&body_id);
         self.bodies.remove(&body_id);
+    }
+
+    /// Enable or disable a body and its collider (for example while a character is in a car).
+    pub fn set_body_enabled(&mut self, body_id: BodyID, enabled: bool) {
+        if let Some(handle) = self.handles.get(&body_id) {
+            if let Some(body) = self.world.bodies.get_mut(*handle) {
+                body.set_enabled(enabled);
+            }
+        }
+        if let Some(collider_handle) = self.colliders.get(&body_id) {
+            if let Some(collider) = self.world.colliders.get_mut(*collider_handle) {
+                collider.set_enabled(enabled);
+            }
+        }
+    }
+
+    /// Replace the collision shape of an existing body (used for crouching).
+    pub fn set_collider_shape(&mut self, body_id: BodyID, shape: &ShapeRef) {
+        if let Some(collider_handle) = self.colliders.get(&body_id) {
+            if let Some(collider) = self.world.colliders.get_mut(*collider_handle) {
+                collider.set_shape(shape.0.clone());
+            }
+        }
+    }
+
+    /// True when `shape` at the given pose overlaps any matching collider.
+    pub fn shape_intersects(
+        &self,
+        shape: &ShapeRef,
+        position: Vec3,
+        rotation: Quat,
+        exclude: Option<BodyID>,
+        layer_filter: Option<u64>,
+    ) -> bool {
+        let mut filter = Self::query_filter(layer_filter);
+        if let Some(body_id) = exclude {
+            if let Some(collider) = self.colliders.get(&body_id) {
+                filter = filter.exclude_collider(*collider);
+            }
+            if let Some(handle) = self.handles.get(&body_id) {
+                filter = filter.exclude_rigid_body(*handle);
+            }
+        }
+        let pose = Pose::from_parts(rv(position), rq(rotation));
+        self.world
+            .query_pipeline_with_filter(filter)
+            .intersect_shape(pose, &*shape.0)
+            .next()
+            .is_some()
+    }
+
+    /// Create a ball-and-socket joint between two bodies.
+    pub fn create_spherical_joint(
+        &mut self,
+        body1: BodyID,
+        body2: BodyID,
+        local_anchor1: Vec3,
+        local_anchor2: Vec3,
+    ) -> Option<JointID> {
+        let h1 = *self.handles.get(&body1)?;
+        let h2 = *self.handles.get(&body2)?;
+        let joint = SphericalJointBuilder::new()
+            .local_anchor1(rv(local_anchor1))
+            .local_anchor2(rv(local_anchor2))
+            .contacts_enabled(false)
+            .build();
+        let handle = self.world.impulse_joints.insert(h1, h2, joint, true);
+        let id = JointID(self.next_joint_id);
+        self.next_joint_id += 1;
+        self.joints.insert(id, JointRecord { handle, body1, body2 });
+        Some(id)
+    }
+
+    /// Remove a joint. Returns true when the joint existed.
+    pub fn remove_joint(&mut self, joint_id: JointID) -> bool {
+        let Some(record) = self.joints.remove(&joint_id) else { return false };
+        self.world.impulse_joints.remove(record.handle, true).is_some()
+    }
+
+    pub fn joint_count(&self) -> usize {
+        self.joints.len()
+    }
+
+    /// Remove a body and all joints, returning true if it existed.
+    pub fn remove_body_and_joints(&mut self, body_id: BodyID) -> bool {
+        let existed = self.bodies.contains_key(&body_id);
+        self.remove_body(body_id);
+        existed
+    }
+
+    fn query_filter(layer_filter: Option<u64>) -> QueryFilter<'static> {
+        let mut filter = QueryFilter::default();
+        if let Some(mask) = layer_filter {
+            filter = filter.groups(InteractionGroups::new(
+                Group::ALL,
+                Group::from_bits_truncate(mask as u32),
+                InteractionTestMode::And,
+            ));
+        }
+        filter
     }
 
     /// Get body position and rotation
@@ -465,14 +641,16 @@ impl PhysicsWorld {
         lin + ang.cross(r)
     }
 
-    /// Raycast against all colliders. Returns the first hit.
-    pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32, _layer_filter: Option<u64>) -> Option<RaycastResult> {
+    /// Raycast against colliders. `layer_filter` is a bit mask of `PhysicsLayer::bit`.
+    /// Returns the first hit.
+    pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32, layer_filter: Option<u64>) -> Option<RaycastResult> {
         let dir = direction.normalize_or_zero();
         if dir == Vec3::ZERO {
             return None;
         }
         let ray = Ray::new(rv(origin), rv(dir));
-        let (collider_handle, hit) = self.world.cast_ray_and_get_normal(&ray, max_distance, true, QueryFilter::default())?;
+        let filter = Self::query_filter(layer_filter);
+        let (collider_handle, hit) = self.world.cast_ray_and_get_normal(&ray, max_distance, true, filter)?;
         let body_id = self
             .world
             .colliders
@@ -496,7 +674,7 @@ impl PhysicsWorld {
             return None;
         }
         let ray = Ray::new(rv(origin), rv(dir));
-        let mut filter = QueryFilter::default();
+        let mut filter = QueryFilter::default().exclude_sensors();
         if let Some(h) = self.handles.get(&exclude) {
             filter.exclude_rigid_body = Some(*h);
         }
@@ -519,6 +697,18 @@ impl PhysicsWorld {
 
     /// Cast a sphere through the world
     pub fn cast_sphere(&self, center: Vec3, radius: f32, direction: Vec3, max_distance: f32) -> Option<CastResult> {
+        self.cast_sphere_filtered(center, radius, direction, max_distance, None)
+    }
+
+    /// Cast a sphere through the world with an optional layer mask.
+    pub fn cast_sphere_filtered(
+        &self,
+        center: Vec3,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+        layer_filter: Option<u64>,
+    ) -> Option<CastResult> {
         let dir = direction.normalize_or_zero();
         if dir == Vec3::ZERO {
             return None;
@@ -526,9 +716,10 @@ impl PhysicsWorld {
         let shape = SharedShape::ball(radius.max(0.001));
         let pose = Pose::from_translation(rv(center));
         let options = ShapeCastOptions::with_max_time_of_impact(max_distance);
+        let filter = Self::query_filter(layer_filter);
         let (collider_handle, hit) = self
             .world
-            .cast_shape(&pose, rv(dir), &*shape, options, QueryFilter::default())?;
+            .cast_shape(&pose, rv(dir), &*shape, options, filter)?;
         let body_id = self
             .world
             .colliders
@@ -564,8 +755,14 @@ impl PhysicsWorld {
         let start_pose = *body.position();
         let collider = self.colliders.get(&body_id).copied();
 
-        // Run the shape-cast movement against everything except the character's own collider
-        let mut filter = QueryFilter::default();
+        // Run the shape-cast movement against solid world colliders except the character itself
+        let mut filter = QueryFilter::default()
+            .groups(InteractionGroups::new(
+                Group::ALL,
+                Group::from_bits_truncate(PhysicsLayer::Character.collision_mask()),
+                InteractionTestMode::And,
+            ))
+            .exclude_sensors();
         filter.exclude_collider = collider;
         let movement = {
             let queries = self.world.query_pipeline_with_filter(filter);

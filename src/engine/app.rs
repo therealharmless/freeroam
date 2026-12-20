@@ -44,6 +44,8 @@ pub struct App {
     camera_input: CameraInput,
     jump_was_down: bool,
     enter_vehicle_request: bool,
+    gear_up_request: bool,
+    gear_down_request: bool,
     trace_timer: f32,
     #[allow(dead_code)]
     last_mouse_position: Option<winit::dpi::PhysicalPosition<f64>>,
@@ -74,6 +76,8 @@ impl App {
             camera_input: CameraInput::default(),
             jump_was_down: false,
             enter_vehicle_request: false,
+            gear_up_request: false,
+            gear_down_request: false,
             trace_timer: 0.0,
             last_mouse_position: None,
             cursor_captured: false,
@@ -153,7 +157,7 @@ impl App {
         let debug_overlay = DebugOverlay::new(&renderer, &self.config.debug)?;
 
         // Initialize asset manager
-        let asset_manager = AssetManager::new(&renderer)?;
+        let mut asset_manager = AssetManager::new(&renderer)?;
 
         // World map: same tiling as the terrain (256 m tiles, 65 x 65 grid, water at WATER_LEVEL)
         let terrain_cfg = TerrainConfig::default();
@@ -165,6 +169,24 @@ impl App {
             2,
             WATER_LEVEL,
         );
+
+        // Preload the modelled region's road and sign textures with the asset loader.
+        {
+            let layout = world_map.layout();
+            info!("Map layout: {}", layout.summary());
+            let mut texture_paths: Vec<&str> = layout.roads.iter().map(|road| road.surface_texture).collect();
+            texture_paths.extend(layout.signs.iter().map(|sign| sign.texture));
+            texture_paths.sort_unstable();
+            texture_paths.dedup();
+            let mut loaded = 0usize;
+            for rel_path in &texture_paths {
+                match asset_manager.load::<crate::assets::manager::TextureAsset>(std::path::Path::new(rel_path)) {
+                    Ok(_) => loaded += 1,
+                    Err(e) => error!("Failed to load map texture {}: {}", rel_path, e),
+                }
+            }
+            info!("Map textures loaded: {}/{} ({} roads, {} signs)", loaded, texture_paths.len(), layout.roads.len(), layout.signs.len());
+        }
 
         // Physics world with one terrain heightfield around the origin (1024 m, 4 m cells)
         let mut physics_world = {
@@ -263,6 +285,9 @@ impl App {
             crouch: self.camera_input.down,
             sprint: self.camera_input.sprint,
             enter_vehicle: self.enter_vehicle_request,
+            handbrake: space,
+            gear_up: self.gear_up_request,
+            gear_down: self.gear_down_request,
             ..Default::default()
         };
         self.jump_was_down = space;
@@ -273,6 +298,8 @@ impl App {
             physics.step(dt, 1);
         }
         self.enter_vehicle_request = false;
+        self.gear_up_request = false;
+        self.gear_down_request = false;
         Ok(())
     }
 
@@ -481,6 +508,8 @@ impl App {
         self.camera_input.mouse_delta = Vec2::ZERO;
         self.jump_was_down = false;
         self.enter_vehicle_request = false;
+        self.gear_up_request = false;
+        self.gear_down_request = false;
     }
 
     /// Update a movement flag for a key. Returns true when the key is a movement key.
@@ -513,6 +542,16 @@ impl App {
             if code == KeyCode::KeyF && pressed && !event.repeat {
                 // Enter or leave the car (next to the car when on foot)
                 self.enter_vehicle_request = true;
+                return;
+            }
+            if code == KeyCode::KeyE && pressed && !event.repeat {
+                // Manual shift up in a vehicle (takes over the automatic gearbox)
+                self.gear_up_request = true;
+                return;
+            }
+            if code == KeyCode::KeyQ && pressed && !event.repeat {
+                // Manual shift down in a vehicle
+                self.gear_down_request = true;
                 return;
             }
             if self.set_movement_key(code, pressed) {

@@ -15,13 +15,13 @@ Details of the shadow system are in [SHADOWS.md](SHADOWS.md).
 |--------|------|------|
 | Engine | `src/engine/` | `App` event loop, `Config`, `Time` |
 | Graphics | `src/graphics/` | `Renderer`, pipelines, camera, light, terrain, sky, water, debug |
-| World | `src/world/` | Streaming, chunks, LOD, vegetation, weather |
+| World | `src/world/` | Region map layout, streaming, chunks, LOD, vegetation, weather |
 | Gameplay | `src/gameplay/` | Player controller, wanted level |
 | AI | `src/ai/` | Behavior trees, pedestrians, drivers, police, navmesh |
-| Physics | `src/physics/` | Physics world, character and vehicle types (stubs) |
+| Physics | `src/physics/` | Rapier3D world, character/ragdoll and vehicle physics |
 | Audio | `src/audio/` | Mixer, spatial audio, sources |
 | ECS | `src/ecs/` | Components, resources, systems |
-| Assets | `src/assets/` | glTF loader, texture helpers, asset manager |
+| Assets | `src/assets/` | glTF loader, texture loader, asset manager |
 | UI | `src/ui/` | egui debug overlay |
 | Utils | `src/utils/` | Perlin noise |
 
@@ -90,6 +90,13 @@ Shaders are loaded with `include_str!`, so a rebuild picks up shader edits.
 - `Renderer` owns the device, queue, surface, HDR and post targets, camera, light, the PBR pipelines, the cubes, the optional `TerrainRenderer` and the `WaterRenderer`.
 - `WaterRenderer` owns the water pipeline, its radial plane mesh, uniform buffer, placeholder water textures and bind groups. It shares the camera, light and global uniform buffers with `Renderer`. Its group 0 is camera, light, global and water uniforms; group 1 is the water textures and two samplers. The water plane sits at world height 45 (`WATER_LEVEL` in `renderer.rs`).
 - `TerrainRenderer` owns terrain tiles, terrain pipelines and the sun shadow map resources (depth texture, sampler, shadow uniform buffer). The renderer builds its PBR shadow bind group and object shadow setup from these public fields.
+
+## Physics and map data
+
+- `PhysicsWorld` uses Rapier3D collision groups per `PhysicsLayer`. Water and trigger layers are sensor volumes (queries find them, bodies pass through). Queries (`raycast`, `cast_sphere_filtered`, `shape_intersects`) accept a layer bit mask such as `PhysicsLayer::Dynamic.mask()`.
+- `CharacterController` changes its capsule shape for crouching and uses a shape query to check headroom before standing. Ragdoll mode creates six parts linked by spherical joints and removes them on disable.
+- `VehiclePhysics` uses raycast suspension, Pacejka lateral tire forces, traction-limited rear drive, torque-curve engine, brakes, handbrake, reverse and manual/auto gearbox.
+- `RegionLayout` in `src/world/map_layout.rs` holds roads, junctions and signs sampled on the terrain heightmap. `WorldMap::layout()` exposes the active layout. Generated PNGs live in `assets/textures/roads/`, `assets/textures/signs/` and `assets/maps/`; `examples/generate_map_assets.rs` rebuilds them.
 
 ## Configuration
 
