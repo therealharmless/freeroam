@@ -146,3 +146,54 @@ fn water_geometry_uses_chunk_levels_flags_and_outer_ocean() {
             && v.position[1] == 0.0
     }));
 }
+
+#[test]
+fn water_geometry_adds_edges_between_different_water_levels() {
+    let base_level = 0.0;
+    let high = ChunkWaterSurface {
+        coord: ChunkCoord::new(0, 0),
+        size: 256.0,
+        water_level: 2.0,
+        has_water: true,
+    };
+    let low = ChunkWaterSurface {
+        coord: ChunkCoord::new(1, 0),
+        size: 256.0,
+        water_level: 0.0,
+        has_water: true,
+    };
+    let count_at = |vertices: &[freeroam::graphics::water::WaterVertex], x: f32, z: f32, y: f32| {
+        vertices
+            .iter()
+            .filter(|v| {
+                (v.position[0] - x).abs() < 1e-3
+                    && (v.position[2] - z).abs() < 1e-3
+                    && (v.position[1] - y).abs() < 1e-3
+            })
+            .count()
+    };
+
+    // A 2 m chunk-to-chunk step gets a vertical edge strip that duplicates the
+    // top and bottom boundary vertices along the shared side x = 256.
+    let (vertices, indices) = build_water_geometry(&[high, low], base_level, Vec3::ZERO);
+    assert!(!indices.is_empty());
+    assert_eq!(count_at(&vertices, 256.0, 16.0, 2.0), 2);
+    assert_eq!(count_at(&vertices, 256.0, 16.0, 0.0), 2);
+
+    // The same strip closes the 2 m step between the chunk and the outer ocean
+    // along the loaded-bounds edge z = 0.
+    assert_eq!(count_at(&vertices, 16.0, 0.0, 2.0), 2);
+    assert_eq!(count_at(&vertices, 16.0, 0.0, 0.0), 2);
+
+    // Equal water levels share edges with no added strip.
+    let same = ChunkWaterSurface { water_level: 2.0, ..low };
+    let (same_vertices, _) = build_water_geometry(&[high, same], base_level, Vec3::ZERO);
+    assert_eq!(count_at(&same_vertices, 256.0, 16.0, 2.0), 2);
+    assert_eq!(count_at(&same_vertices, 256.0, 16.0, 0.0), 0);
+
+    // A dry neighbor has no water surface, so no vertical water edge is added.
+    let dry = ChunkWaterSurface { has_water: false, ..low };
+    let (dry_vertices, _) = build_water_geometry(&[high, dry], base_level, Vec3::ZERO);
+    assert_eq!(count_at(&dry_vertices, 256.0, 16.0, 2.0), 1);
+    assert_eq!(count_at(&dry_vertices, 256.0, 16.0, 0.0), 0);
+}

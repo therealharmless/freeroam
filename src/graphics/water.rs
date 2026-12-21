@@ -2,10 +2,12 @@
 //!
 //! Loaded map chunks supply water level and water presence. The water mesh is built
 //! from one surface grid per loaded chunk with water, plus outer ocean slabs around
-//! the loaded chunk bounds at the sampler sea level. Each vertex bakes its chunk
-//! water level as an offset from the base sea level; the vertex shader adds the base
-//! `water_level` and the Gerstner wave displacement. Without loaded chunks, the mesh
-//! is a radial plane at the base water level.
+//! the loaded chunk bounds at the sampler sea level. Vertical edge strips close steps
+//! where adjacent water levels differ, and a depth-only pre-pass keeps overlapping
+//! water layers from darkening those steps. Each vertex bakes its chunk water level as
+//! an offset from the base sea level; the vertex shader adds the base `water_level` and
+//! the Gerstner wave displacement. Without loaded chunks, the mesh is a radial plane at
+//! the base water level.
 //! Bindings match `shaders/water.vert.wgsl` and `shaders/water.frag.wgsl`:
 //! - group 0: camera, light, global and water uniforms
 //! - group 1: normal maps, foam, caustics, reflection, refraction, depth placeholder
@@ -204,6 +206,52 @@ pub fn build_water_geometry(
     let east = expand_coords(hole_max_x, far_max_x, x_step, 1.25);
     append_water_grid(&mut vertices, &mut indices, &east, &inner_z, 0.0, origin);
 
+    // Close the vertical faces at chunk-to-chunk and chunk-to-outer-ocean
+    // boundaries where the water levels differ. Each strip shares its top and
+    // bottom edges with the adjacent water grids so shading is continuous.
+    let by_coord: HashMap<ChunkCoord, ChunkWaterSurface> =
+        chunks.iter().map(|chunk| (chunk.coord, *chunk)).collect();
+    for chunk in chunks {
+        if !chunk.has_water {
+            continue;
+        }
+        let x0 = chunk.coord.x as f32 * chunk.size;
+        let x1 = x0 + chunk.size;
+        let z0 = chunk.coord.z as f32 * chunk.size;
+        let z1 = z0 + chunk.size;
+        let level_offset = chunk.water_level - base_level;
+        let sides = [
+            (-1, 0, x0 <= hole_min_x + 1e-3, [x0, z0], [x0, z1]),
+            (1, 0, x1 >= hole_max_x - 1e-3, [x1, z0], [x1, z1]),
+            (0, -1, z0 <= hole_min_z + 1e-3, [x0, z0], [x1, z0]),
+            (0, 1, z1 >= hole_max_z - 1e-3, [x0, z1], [x1, z1]),
+        ];
+        for (dx, dz, on_hole_edge, start, end) in sides {
+            let neighbor_coord = ChunkCoord::new(chunk.coord.x + dx, chunk.coord.z + dz);
+            let edge_level = if let Some(neighbor) = by_coord.get(&neighbor_coord) {
+                if !neighbor.has_water
+                    || (chunk.coord.x, chunk.coord.z) >= (neighbor.coord.x, neighbor.coord.z)
+                {
+                    continue;
+                }
+                neighbor.water_level - base_level
+            } else if on_hole_edge {
+                0.0
+            } else {
+                continue;
+            };
+            append_water_edge(
+                &mut vertices,
+                &mut indices,
+                start,
+                end,
+                level_offset,
+                edge_level,
+                origin,
+            );
+        }
+    }
+
     (vertices, indices)
 }
 
@@ -246,6 +294,46 @@ fn axis_coords(hole_min: f32, hole_max: f32, far_min: f32, far_max: f32, segment
     }
     coords.extend(expand_coords(hole_max, far_max, start_step, 1.25).into_iter().skip(1));
     coords
+}
+
+/// Append a vertical water edge strip from `start` to `end` (world XZ) between two
+/// water-level offsets (relative to the base sea level). The strip is split into
+/// `WATER_CHUNK_SEGMENTS` quads so its top and bottom edges match the chunk water grids.
+fn append_water_edge(
+    vertices: &mut Vec<WaterVertex>,
+    indices: &mut Vec<u32>,
+    start: [f32; 2],
+    end: [f32; 2],
+    level_a: f32,
+    level_b: f32,
+    origin: Vec3,
+) {
+    if (level_a - level_b).abs() <= 1e-4 {
+        return;
+    }
+    let segments = WATER_CHUNK_SEGMENTS;
+    let base = vertices.len() as u32;
+    for i in 0..=segments {
+        let t = i as f32 / segments as f32;
+        let x = start[0] + (end[0] - start[0]) * t;
+        let z = start[1] + (end[1] - start[1]) * t;
+        let uv = [x * 0.05, z * 0.05];
+        vertices.push(WaterVertex {
+            position: [x - origin.x, level_a, z - origin.z],
+            uv,
+        });
+        vertices.push(WaterVertex {
+            position: [x - origin.x, level_b, z - origin.z],
+            uv,
+        });
+    }
+    for i in 0..segments {
+        let a = base + i * 2;
+        let b = a + 1;
+        let c = a + 2;
+        let d = a + 3;
+        indices.extend_from_slice(&[a, c, b, b, c, d]);
+    }
 }
 
 fn append_water_grid(
@@ -311,6 +399,7 @@ const _: () = assert!(std::mem::size_of::<WaterUniform>() == 224);
 /// Water renderer: owns the pipeline, bind groups, buffers and water parameters.
 pub struct WaterRenderer {
     pipeline: RenderPipeline,
+    depth_pipeline: RenderPipeline,
     bind_group_0: BindGroup,
     bind_group_1: BindGroup,
     water_buffer: Buffer,
@@ -558,6 +647,53 @@ impl WaterRenderer {
             cache: None,
         });
 
+        // Depth-only pre-pass pipeline: writes the nearest water depth with a trivial
+        // fragment shader so the color pass does not blend overlapping water layers
+        // at level steps.
+        let depth_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Water Depth Pre-pass Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &water_vertex,
+                entry_point: Some("vs_main"),
+                buffers: &[WaterVertex::desc()],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &water_fragment,
+                entry_point: Some("fs_depth"),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: ColorWrites::empty(),
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: CompareFunction::LessEqual,
+                stencil: StencilState::default(),
+                bias: DepthBiasState::default(),
+            }),
+            multisample: MultisampleState {
+                count: sample_count,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview: None,
+            cache: None,
+        });
+
         // Plane mesh: dense near the origin (test scene is in the 240 x 240 box near it)
         let mesh = WaterMesh::radial(4000.0, 200, 128);
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -573,6 +709,7 @@ impl WaterRenderer {
 
         Self {
             pipeline,
+            depth_pipeline,
             bind_group_0,
             bind_group_1,
             water_buffer,
@@ -744,11 +881,13 @@ impl WaterRenderer {
         if self.index_count == 0 {
             return;
         }
-        render_pass.set_pipeline(&self.pipeline);
         render_pass.set_bind_group(0, &self.bind_group_0, &[]);
         render_pass.set_bind_group(1, &self.bind_group_1, &[]);
         render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         render_pass.set_index_buffer(self.index_buffer.slice(..), IndexFormat::Uint32);
+        render_pass.set_pipeline(&self.depth_pipeline);
+        render_pass.draw_indexed(0..self.index_count, 0, 0..1);
+        render_pass.set_pipeline(&self.pipeline);
         render_pass.draw_indexed(0..self.index_count, 0, 0..1);
     }
 

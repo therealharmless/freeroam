@@ -2065,7 +2065,7 @@ impl Renderer {
         render_pass.set_bind_group(4, &self.shadow_bind_group, &[]);
         self.draw_blended_models(&mut render_pass);
 
-        // Water plane: alpha blended, depth tested against the scene, no depth write
+        // Water: depth-only pre-pass, then alpha blend with a depth test and no depth write
         self.water.render(&mut render_pass);
 
         Ok(())

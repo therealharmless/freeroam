@@ -12,7 +12,7 @@ FreeRoam is a GTA-inspired open-world game and engine in Rust using wgpu and win
 - Forward PBR rendering into an HDR target (`Rgba16Float`) with 4x MSAA, resolved to a single-sample texture before FXAA; per-material glTF textures and factors, mipmaps and GPU instancing
 - One sun shadow map (4096 x 4096, 800 m box around the camera) with a soft fade at the box edge
 - Sky pass (full-screen triangle, depth tested at the far plane)
-- Water pass: chunk water surfaces with Gerstner waves, alpha blended in the transparent pass, built from loaded chunk water levels and water flags, with outer ocean around loaded chunks at the active terrain sea level (0 m for real elevation, 45 m for the procedural fallback)
+- Water pass: chunk water surfaces with Gerstner waves, vertical edge strips at differing water-level boundaries, and a depth-only pre-pass to stop overlapping water layers from double blending, alpha blended in the transparent pass, built from loaded chunk water levels and water flags, with outer ocean around loaded chunks at the active terrain sea level (0 m for real elevation, 45 m for the procedural fallback)
 - Post-processing chain: FXAA, bloom (extract, two blur pairs), final tonemap and grade pass
 - Terrain with LOD tiles, biome blending and frustum culling: real elevation heightmap by default, procedural terrain as fallback, loaded chunk heights for chunk-aligned tiles
 - ECS module with custom component storage
@@ -109,8 +109,8 @@ See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [do
 | Audio | Stub: mixer and spatial types, no playback |
 | World streaming / vegetation / weather | `WorldMap` streams chunks around the camera and chunk object meshes spawn/despawn with them; vegetation and weather are data structures and helpers |
 | Assets | glTF loader converts meshes to the engine `Vertex` format, loads per-material textures and factors and builds mipmaps with sRGB/linear formats; loads from file (with textures) or bytes; PNG texture helpers work |
-| Water | Working: water mesh built from loaded chunk water levels and water flags (grid per water chunk plus outer ocean slabs around loaded chunks; radial fallback when no chunks are loaded), Gerstner waves, Fresnel blend of reflection, refraction and volume color, drawn in the transparent pass |
-| Transparent pass | Working: draws alpha-blended glTF materials and water, resolves the MSAA target into the HDR texture |
+| Water | Working: water mesh built from loaded chunk water levels and water flags (grid per water chunk plus outer ocean slabs around loaded chunks; vertical edge strips close differing water-level steps; radial fallback when no chunks are loaded), depth-only pre-pass, Gerstner waves, Fresnel blend of reflection, refraction and volume color, drawn in the transparent pass |
+| Transparent pass | Working: draws alpha-blended glTF materials and water (water runs a depth-only pre-pass first), resolves the MSAA target into the HDR texture |
 
 ---
 

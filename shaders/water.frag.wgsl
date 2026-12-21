@@ -251,6 +251,12 @@ var linear_sampler: sampler;
 @group(1) @binding(8)
 var repeat_sampler: sampler;
 
+// Depth-only pre-pass entry point: color writes are masked off in the pipeline.
+@fragment
+fn fs_depth() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let world_pos = input.world_pos;
