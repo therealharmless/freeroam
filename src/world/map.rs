@@ -310,6 +310,16 @@ impl WorldMap {
         self.sampler.sample(x, z) <= self.water_level
     }
 
+    /// Water surface height at (x, z), using the loaded chunk level when present.
+    pub fn water_level_at(&self, x: f32, z: f32) -> f32 {
+        self.chunk_at(x, z).map(|chunk| chunk.water_level).unwrap_or(self.water_level)
+    }
+
+    /// Depth of water at any world point in meters: 0 on dry land.
+    pub fn water_depth_at(&self, x: f32, z: f32) -> f32 {
+        (self.water_level_at(x, z) - self.height_at(x, z)).max(0.0)
+    }
+
     pub fn water_level(&self) -> f32 {
         self.water_level
     }

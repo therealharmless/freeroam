@@ -195,6 +195,7 @@ fn world_map_from_real_sampler_uses_sea_level_and_marks_ocean_water() {
     let update = map.update(Vec3::new(26.0, 0.0, 113.0));
     assert_eq!(update.loaded.len(), 25);
     assert!(!map.is_water(26.0, 113.0));
+    assert_eq!(map.water_depth_at(26.0, 113.0), 0.0, "dry spawn has no water depth");
     let spawn_chunk = map.chunk(ChunkCoord::new(0, 0)).expect("spawn chunk");
     assert!(!spawn_chunk.has_water);
     assert!(spawn_chunk.min_height > map.water_level());
@@ -208,6 +209,9 @@ fn world_map_from_real_sampler_uses_sea_level_and_marks_ocean_water() {
     assert!(!update.loaded.is_empty());
     assert_eq!(map.loaded_count(), 25);
     assert!(map.is_water(ocean.x, ocean.z));
+    let depth = map.water_depth_at(ocean.x, ocean.z);
+    assert!(depth > 5.0, "expected real ocean depth at test point, got {depth:.2} m");
+    assert!((depth + map.height_at(ocean.x, ocean.z) - map.water_level()).abs() < 0.01);
     let ocean_chunk = map.chunk_at(ocean.x, ocean.z).expect("ocean chunk");
     assert!(ocean_chunk.has_water);
     assert!(ocean_chunk.water_fraction > 0.5, "ocean water fraction {}", ocean_chunk.water_fraction);

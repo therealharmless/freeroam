@@ -184,6 +184,8 @@ impl Player {
             sprint: input.sprint,
             interact: input.interact,
             camera_yaw: self.camera.rotation.x,
+            water_depth: input.water_depth,
+            water_surface_y: input.water_surface_y,
         };
 
         self.character.update(physics_world, dt, character_input);
@@ -433,6 +435,10 @@ pub struct PlayerInput {
     pub handbrake: bool,
     pub gear_up: bool,
     pub gear_down: bool,
+    /// Depth of water at the player's feet in meters (0 on dry land).
+    pub water_depth: f32,
+    /// Local Y of the water surface, used to float while swimming.
+    pub water_surface_y: f32,
     pub right_mouse_down: bool,
     pub fire: bool,
     pub aim: bool,

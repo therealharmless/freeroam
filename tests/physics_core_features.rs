@@ -12,6 +12,24 @@ fn flat_world(size: f32) -> PhysicsWorld {
     world
 }
 
+fn character_on_flat_ground() -> (PhysicsWorld, CharacterController) {
+    let mut world = flat_world(400.0);
+    let mut character = CharacterController::new(
+        &mut world,
+        CharacterConfig::default(),
+        Vec3::new(0.0, 0.3, 0.0),
+        Quat::IDENTITY,
+    )
+    .unwrap();
+    let dt = 1.0 / 60.0;
+    let idle = CharacterInput::default();
+    for _ in 0..90 {
+        character.update(&mut world, dt, idle);
+        world.step(dt, 1);
+    }
+    (world, character)
+}
+
 #[test]
 fn collision_layers_filter_queries_and_sensors_do_not_block_bodies() {
     let mut world = flat_world(200.0);
@@ -194,4 +212,69 @@ fn character_ragdoll_creates_jointed_parts_and_cleans_up() {
     }
     assert!(character.is_on_ground(), "character should settle back on the ground");
     assert!(character.position(&world).y.abs() < 0.3, "character feet y={}", character.position(&world).y);
+}
+
+#[test]
+fn character_wades_slowly_and_swims_at_the_surface() {
+    let dt = 1.0 / 60.0;
+    let walk = |water_depth: f32, water_surface_y: f32| CharacterInput {
+        move_direction: Vec3::new(0.0, 0.0, 1.0),
+        water_depth,
+        water_surface_y,
+        ..Default::default()
+    };
+
+    // Dry walking speed reference.
+    let (mut world, mut character) = character_on_flat_ground();
+    let dry_start = character.position(&world);
+    for _ in 0..120 {
+        character.update(&mut world, dt, walk(0.0, 0.0));
+        world.step(dt, 1);
+    }
+    let dry_moved = (character.position(&world) - dry_start).length();
+    assert_eq!(character.state(), CharacterState::Running);
+    assert!(dry_moved > 8.0, "dry walk should move fast, got {dry_moved:.2} m");
+
+    // Wading keeps the feet on the ground and slows movement.
+    let (mut world, mut character) = character_on_flat_ground();
+    let wade_start = character.position(&world);
+    for _ in 0..120 {
+        character.update(&mut world, dt, walk(0.9, 0.9));
+        world.step(dt, 1);
+    }
+    let wade_pos = character.position(&world);
+    let wade_moved = (wade_pos - wade_start).length();
+    assert_eq!(character.state(), CharacterState::Wading);
+    assert!(character.is_wading() && !character.is_swimming());
+    assert!(character.is_on_ground(), "wading should stay grounded");
+    assert!((wade_pos.y - wade_start.y).abs() < 0.15, "wading feet moved vertically: {} -> {}", wade_start.y, wade_pos.y);
+    assert!(wade_moved > 2.0, "wading should still move, got {wade_moved:.2} m");
+    assert!(wade_moved < dry_moved * 0.85, "wading {wade_moved:.2} m should be slower than dry walking {dry_moved:.2} m");
+
+    // Deep water lifts the character off the sea floor and floats it near the surface.
+    let (mut world, mut character) = character_on_flat_ground();
+    let swim_start = character.position(&world);
+    let surface_y = 2.5;
+    for _ in 0..180 {
+        character.update(&mut world, dt, walk(2.5, surface_y));
+        world.step(dt, 1);
+    }
+    let swim_pos = character.position(&world);
+    let expected_feet = surface_y - CharacterConfig::default().swim_float_depth;
+    assert_eq!(character.state(), CharacterState::Swimming);
+    assert!(character.is_swimming() && !character.is_wading());
+    assert!((swim_pos.y - expected_feet).abs() < 0.15, "swimmer feet should float near {expected_feet:.2} m, got {:.2} m", swim_pos.y);
+    assert!(!character.is_on_ground(), "swimmer should leave the sea floor, y={:.2}", swim_pos.y);
+    let swim_moved = Vec3::new(swim_pos.x - swim_start.x, 0.0, swim_pos.z - swim_start.z).length();
+    assert!(swim_moved > 2.5, "swimming should move forward, got {swim_moved:.2} m");
+
+    // Leaving deep water ends swimming and lets the character settle on the ground again.
+    let dry_idle = CharacterInput::default();
+    for _ in 0..120 {
+        character.update(&mut world, dt, dry_idle);
+        world.step(dt, 1);
+    }
+    assert!(!character.is_swimming());
+    assert!(character.is_on_ground(), "character should land after leaving water");
+    assert!(character.position(&world).y.abs() < 0.25, "character feet y={:.2}", character.position(&world).y);
 }

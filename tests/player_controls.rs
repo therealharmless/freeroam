@@ -2,6 +2,7 @@
 
 use freeroam::gameplay::player::{Player, PlayerInput};
 use freeroam::graphics::camera::Vec2;
+use freeroam::physics::character::{CharacterConfig, CharacterState};
 use freeroam::physics::world::{PhysicsConfig, PhysicsWorld};
 use glam::{Quat, Vec3};
 
@@ -207,4 +208,38 @@ fn camera_look_rotates_yaw_and_pitch_with_limits() {
     assert_eq!(input.mouse_delta.x, 1.0);
     // Character rotation is identity on flat ground
     assert!((player.rotation() - Quat::IDENTITY).length() < 1e-3);
+}
+
+#[test]
+fn water_depth_drives_wading_and_swimming() {
+    let (mut world, mut player) = spawn();
+    let wade = PlayerInput {
+        move_direction: Vec3::new(0.0, 0.0, 1.0),
+        water_depth: 0.9,
+        water_surface_y: 0.9,
+        ..Default::default()
+    };
+    for _ in 0..60 {
+        player.update(&mut world, DT, &wade);
+        world.step(DT, 1);
+    }
+    assert_eq!(player.character_state(), CharacterState::Wading);
+    let wade_pos = player.position();
+    assert!(wade_pos.y.abs() < 0.2, "wading feet should stay on the ground, y={:.2}", wade_pos.y);
+
+    let surface_y = 3.0;
+    let swim = PlayerInput {
+        move_direction: Vec3::new(0.0, 0.0, 1.0),
+        water_depth: 3.0,
+        water_surface_y: surface_y,
+        ..Default::default()
+    };
+    for _ in 0..180 {
+        player.update(&mut world, DT, &swim);
+        world.step(DT, 1);
+    }
+    assert_eq!(player.character_state(), CharacterState::Swimming);
+    let swim_pos = player.position();
+    let expected_feet = surface_y - CharacterConfig::default().swim_float_depth;
+    assert!((swim_pos.y - expected_feet).abs() < 0.15, "swimming feet should float near {expected_feet:.2} m, got {:.2} m", swim_pos.y);
 }

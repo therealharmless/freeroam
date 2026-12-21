@@ -25,6 +25,18 @@ pub struct CharacterConfig {
     pub crouch_speed_multiplier: f32,
     pub sprint_speed_multiplier: f32,
     pub capsule_half_height: f32,
+    /// Water depth where wading starts, in meters.
+    pub wade_depth: f32,
+    /// Water depth where the character starts swimming, in meters.
+    pub swim_depth: f32,
+    /// Depth of the feet below the water surface while swimming, in meters.
+    pub swim_float_depth: f32,
+    /// Speed multiplier at the deepest wading depth.
+    pub wade_min_speed_multiplier: f32,
+    /// Swimming speed without sprint, in meters per second.
+    pub swim_speed: f32,
+    /// Swimming speed multiplier while sprinting.
+    pub swim_sprint_multiplier: f32,
 }
 
 impl Default for CharacterConfig {
@@ -46,6 +58,12 @@ impl Default for CharacterConfig {
             crouch_speed_multiplier: 0.5,
             sprint_speed_multiplier: 1.8,
             capsule_half_height: 0.5,
+            wade_depth: 0.4,
+            swim_depth: 1.3,
+            swim_float_depth: 1.15,
+            wade_min_speed_multiplier: 0.55,
+            swim_speed: 2.4,
+            swim_sprint_multiplier: 1.35,
         }
     }
 }
@@ -59,6 +77,7 @@ pub enum CharacterState {
     Sprinting,
     Crouching,
     CrouchWalking,
+    Wading,
     Jumping,
     Falling,
     Landing,
@@ -77,6 +96,10 @@ pub struct CharacterInput {
     pub sprint: bool,
     pub interact: bool,
     pub camera_yaw: f32,
+    /// Depth of water at the character's feet in meters (0 on dry land).
+    pub water_depth: f32,
+    /// Local Y of the water surface, used to float while swimming.
+    pub water_surface_y: f32,
 }
 
 /// Character controller
@@ -98,6 +121,9 @@ pub struct CharacterController {
     jump_cooldown: f32,
     current_height: f32,
     crouched: bool,
+    water_depth: f32,
+    wading: bool,
+    swimming: bool,
     active: bool,
     ragdoll: Option<Ragdoll>,
 }
@@ -141,6 +167,9 @@ impl CharacterController {
             jump_cooldown: 0.0,
             current_height: height,
             crouched: false,
+            water_depth: 0.0,
+            wading: false,
+            swimming: false,
             active: true,
             ragdoll: None,
         })
@@ -192,12 +221,24 @@ impl CharacterController {
         }
         self.was_on_ground = self.on_ground;
 
+        // Water depth sets wading and swimming before movement for this tick.
+        let feet_y = self.position(physics_world).y;
+        self.water_depth = input.water_depth.max(0.0);
+        let in_water = self.water_depth > 0.0 && feet_y <= input.water_surface_y + 0.05;
+        self.swimming = in_water && self.water_depth >= self.config.swim_depth;
+        self.wading = in_water && self.water_depth >= self.config.wade_depth && !self.swimming;
+
         if self.jump_cooldown > 0.0 {
             self.jump_cooldown -= dt;
         }
 
         // Crouch changes the real capsule size. Stand up only when there is headroom.
-        if input.crouch && !self.crouched {
+        // Swimming ignores crouch and stands back up when there is room.
+        if self.swimming {
+            if self.crouched && self.can_stand(physics_world) {
+                self.set_crouched(physics_world, false);
+            }
+        } else if input.crouch && !self.crouched {
             self.set_crouched(physics_world, true);
         } else if !input.crouch && self.crouched && self.can_stand(physics_world) {
             self.set_crouched(physics_world, false);
@@ -205,12 +246,19 @@ impl CharacterController {
 
         // Horizontal velocity: accelerate toward the wanted velocity, apply friction when idle
         let target = self.target_velocity(input);
-        let accel = if self.on_ground { self.config.acceleration } else { self.config.air_acceleration };
+        let accel = if self.swimming {
+            self.config.acceleration * 0.6
+        } else if self.on_ground {
+            self.config.acceleration
+        } else {
+            self.config.air_acceleration
+        };
         let max_change = accel * dt;
         let diff = target - self.horizontal_velocity;
         self.horizontal_velocity += diff.clamp_length_max(max_change);
-        if target.length_squared() < 0.01 && self.on_ground {
-            let friction = self.config.friction * dt;
+        if target.length_squared() < 0.01 && (self.on_ground || self.swimming) {
+            let drag = if self.swimming { 4.0 } else { self.config.friction };
+            let friction = drag * dt;
             let speed = self.horizontal_velocity.length();
             if speed > 0.0 {
                 self.horizontal_velocity *= ((speed - friction * speed.max(1.0)) / speed).max(0.0);
@@ -219,14 +267,22 @@ impl CharacterController {
 
         // The controller nudge keeps moving characters unstuck, but while standing still
         // it pushes along the slope normal every frame and causes a slow downhill slide.
-        let standing_still = self.on_ground
-            && !input.jump
+        let standing_still = (self.on_ground || self.swimming)
+            && (self.swimming || !input.jump)
             && target.length_squared() < 0.01
             && self.horizontal_velocity.length_squared() < 1e-6;
         self.controller.normal_nudge_factor = if standing_still { 0.0 } else { self.normal_nudge_factor };
 
-        // Vertical velocity: gravity, or jump from the ground. No jumping while crouched.
-        if input.jump && !self.crouched && !input.crouch && self.on_ground && self.jump_cooldown <= 0.0 {
+        // Vertical velocity: buoyancy while swimming, otherwise gravity or jump from the ground.
+        if self.swimming {
+            // Keep the same freeboard above water when a low ceiling keeps the capsule crouched.
+            let freeboard = (self.config.height - self.config.swim_float_depth).max(0.1);
+            let float_depth = (self.current_height - freeboard).max(0.0);
+            let target_y = input.water_surface_y - float_depth;
+            let target_vertical = ((target_y - feet_y) * 6.0).clamp(-8.0, 8.0);
+            let blend = (12.0 * dt).clamp(0.0, 1.0);
+            self.vertical_velocity += (target_vertical - self.vertical_velocity) * blend;
+        } else if input.jump && !self.crouched && !input.crouch && self.on_ground && self.jump_cooldown <= 0.0 {
             self.vertical_velocity = (2.0 * -self.config.gravity * self.config.jump_height).sqrt();
             self.on_ground = false;
             self.jump_cooldown = 0.1;
@@ -254,10 +310,14 @@ impl CharacterController {
         } else {
             actual_horizontal
         };
+        // While swimming, a ground snap to the sea floor is not a ceiling.
+        let blocked_above = self.vertical_velocity > 0.0
+            && !(self.swimming && movement.grounded)
+            && movement.translation.y < desired.y * 0.5;
         if movement.grounded && self.vertical_velocity < 0.0 {
             self.vertical_velocity = 0.0;
             self.ground_normal = Vec3::Y;
-        } else if self.vertical_velocity > 0.0 && movement.translation.y < desired.y * 0.5 {
+        } else if blocked_above {
             // Hit a ceiling
             self.vertical_velocity = 0.0;
         } else {
@@ -270,12 +330,26 @@ impl CharacterController {
 
     /// Wanted horizontal velocity from input and camera yaw
     fn target_velocity(&self, input: CharacterInput) -> Vec3 {
-        let mut target_speed = self.config.max_speed;
-        if self.crouched {
-            target_speed *= self.config.crouch_speed_multiplier;
-        } else if input.sprint {
-            target_speed *= self.config.sprint_speed_multiplier;
-        }
+        let target_speed = if self.swimming {
+            let mut speed = self.config.swim_speed;
+            if input.sprint {
+                speed *= self.config.swim_sprint_multiplier;
+            }
+            speed
+        } else {
+            let mut speed = self.config.max_speed;
+            if self.crouched {
+                speed *= self.config.crouch_speed_multiplier;
+            } else if input.sprint {
+                speed *= self.config.sprint_speed_multiplier;
+            }
+            if self.wading {
+                let span = (self.config.swim_depth - self.config.wade_depth).max(0.01);
+                let t = ((self.water_depth - self.config.wade_depth) / span).clamp(0.0, 1.0);
+                speed *= 1.0 - (1.0 - self.config.wade_min_speed_multiplier) * t;
+            }
+            speed
+        };
 
         let forward = Quat::from_rotation_y(input.camera_yaw) * Vec3::NEG_Z;
         let right = Quat::from_rotation_y(input.camera_yaw) * Vec3::X;
@@ -286,7 +360,9 @@ impl CharacterController {
     fn update_state(&mut self, input: CharacterInput) {
         self.previous_state = self.state;
 
-        if !self.on_ground {
+        if self.swimming {
+            self.state = CharacterState::Swimming;
+        } else if !self.on_ground {
             if self.vertical_velocity > 0.0 {
                 self.state = CharacterState::Jumping;
             } else {
@@ -302,6 +378,8 @@ impl CharacterController {
             } else {
                 self.state = CharacterState::Crouching;
             }
+        } else if self.wading {
+            self.state = CharacterState::Wading;
         } else if input.sprint && input.move_direction.length_squared() > 0.01 {
             self.state = CharacterState::Sprinting;
         } else if input.move_direction.length_squared() > 0.01 {
@@ -343,6 +421,10 @@ impl CharacterController {
         self.vertical_velocity = 0.0;
         if active {
             self.on_ground = false;
+        } else {
+            self.water_depth = 0.0;
+            self.wading = false;
+            self.swimming = false;
         }
     }
 
@@ -378,6 +460,21 @@ impl CharacterController {
     /// Check if on ground
     pub fn is_on_ground(&self) -> bool {
         self.on_ground
+    }
+
+    /// True while wading in water.
+    pub fn is_wading(&self) -> bool {
+        self.wading
+    }
+
+    /// True while swimming in deep water.
+    pub fn is_swimming(&self) -> bool {
+        self.swimming
+    }
+
+    /// Water depth at the character's feet in meters (0 on dry land).
+    pub fn water_depth(&self) -> f32 {
+        self.water_depth
     }
 
     /// Get vertical velocity
@@ -600,6 +697,8 @@ impl CharacterAnimationController {
             CharacterState::Jumping => "jump_start",
             CharacterState::Falling => "fall",
             CharacterState::Landing => "land",
+            CharacterState::Wading => "walk",
+            CharacterState::Swimming => "swim",
             _ => "idle",
         };
 
@@ -622,6 +721,7 @@ impl CharacterAnimationController {
                 "walk" => move_speed / 1.5,
                 "run" => move_speed / 5.0,
                 "sprint" => move_speed / 8.0,
+                "swim" => move_speed / 2.4,
                 _ => 1.0,
             }.clamp(0.5, 2.0);
 

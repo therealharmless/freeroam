@@ -435,6 +435,15 @@ impl App {
     fn fixed_update(&mut self) -> Result<()> {
         let dt = self.time.fixed_delta_seconds().max(1.0 / 240.0);
 
+        // Water at the player's feet drives wading and swimming.
+        let (water_depth, water_surface_y) = match (&self.player, &self.world_map) {
+            (Some(player), Some(map)) => {
+                let feet_abs = self.origin.absolute_vec3(player.position());
+                (map.water_depth_at(feet_abs.x, feet_abs.z), map.water_level_at(feet_abs.x, feet_abs.z))
+            }
+            _ => (0.0, 0.0),
+        };
+
         // Player input from the camera key state
         let space = self.camera_input.up;
         let input = PlayerInput {
@@ -450,6 +459,8 @@ impl App {
             handbrake: space,
             gear_up: self.gear_up_request,
             gear_down: self.gear_down_request,
+            water_depth,
+            water_surface_y,
             ..Default::default()
         };
         self.jump_was_down = space;
