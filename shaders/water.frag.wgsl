@@ -345,6 +345,10 @@ fn perturb_normal(base_normal: vec3<f32>, detail_normal: vec3<f32>) -> vec3<f32>
     return normalize(base_normal + detail_normal * 0.3);
 }
 
+// A zero water column at the surface is missing water depth, not a shore.
+// The epsilon absorbs depth-unprojection error on a flat floor.
+const FLAT_SEA_LEVEL_EPSILON: f32 = 0.01;
+
 fn calculate_water_depth(pixel: vec2<f32>, water_surface_y: f32) -> f32 {
     let depth_size = vec2<i32>(textureDimensions(scene_depth_texture));
     let coord = clamp(vec2<i32>(pixel), vec2<i32>(0), depth_size - vec2<i32>(1));
@@ -363,7 +367,15 @@ fn calculate_water_depth(pixel: vec2<f32>, water_surface_y: f32) -> f32 {
     );
     let ground = inverse_view_proj * vec4<f32>(ndc, 1.0);
     let ground_y = ground.y / ground.w;
-    return max(water_surface_y - ground_y, 0.0);
+    let column = water_surface_y - ground_y;
+
+    // A flat floor at the water surface has a zero column. Treat it as deep
+    // water instead of shore. Shelves below the surface and shore overlaps
+    // above it keep their real shallow depth.
+    if (abs(column) <= FLAT_SEA_LEVEL_EPSILON) {
+        return max(water.depth_scale, 0.0);
+    }
+    return max(column, 0.0);
 }
 
 fn calc_reflection_uv(reflect_dir: vec3<f32>) -> vec2<f32> {

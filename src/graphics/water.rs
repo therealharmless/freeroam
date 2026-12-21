@@ -10,6 +10,8 @@
 //! the base water level.
 //! A single-sample scene depth copy feeds the water shader, so shallow and deep
 //! color, shore foam, refraction and caustics use the real distance to the ground.
+//! The shader falls back to deep water for a zero water column, while shallow
+//! shelves below sea level keep their real depth.
 //! Bindings match `shaders/water.vert.wgsl` and `shaders/water.frag.wgsl`:
 //! - group 0: camera, light, global and water uniforms, and inverse view-projection
 //! - group 1: normal maps, foam, caustics, reflection, refraction and two samplers

@@ -10,12 +10,29 @@
 //! World X/Z map to the PNG with `origin` at the top-left corner of the image
 //! (north-west) and `size_m` covering the full raster. Bilinear samples clamp
 //! at the raster edges.
+//!
+//! `RealElevation::sample` returns decoded source heights. `sample_seabed`
+//! fills ocean-floor cells clamped near sea level with a synthetic depth ramp
+//! so flat open ocean sits below the water surface; terrain, physics and map
+//! sampling use the filled heights.
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
+use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+
+/// Depth slope for synthetic seabed under real-elevation cells clamped to sea level:
+/// meters of depth per meter of horizontal distance from dry land.
+const SYNTHETIC_SEABED_SLOPE: f32 = 0.02;
+/// Deepest synthetic seabed below sea level, in meters.
+const SYNTHETIC_SEABED_MAX_DEPTH: f32 = 20.0;
+/// Lower tolerance for a source cell clamped to sea level.
+const SEA_LEVEL_CLAMP_EPSILON: f32 = 1e-4;
+/// Cells up to this height above sea level count as missing ocean bathymetry
+/// (clamped floor plus tiny positive noise), not dry shore.
+const SYNTHETIC_SHORE_EPSILON: f32 = 0.05;
 
 /// Default real elevation metadata file, relative to the project directory.
 pub const DEFAULT_ELEVATION_CONFIG: &str = "assets/elevation/los_angeles_region.json";
@@ -67,7 +84,10 @@ pub struct RealElevation {
     min_height: f32,
     max_height: f32,
     attribution: Option<String>,
+    /// Source heights as decoded from the raster.
     samples: Arc<Vec<f32>>,
+    /// Terrain heights with synthetic seabed depth under sea-level ocean cells.
+    seabed_samples: Arc<Vec<f32>>,
 }
 
 impl RealElevation {
@@ -208,6 +228,7 @@ impl RealElevation {
         }
         let min_height = samples.iter().copied().fold(f32::INFINITY, f32::min);
         let max_height = samples.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let seabed_samples = synthetic_seabed_samples(&samples, width, height, sea_level, size_m);
         Ok(Self {
             name,
             encoding,
@@ -220,6 +241,7 @@ impl RealElevation {
             max_height,
             attribution,
             samples: Arc::new(samples),
+            seabed_samples: Arc::new(seabed_samples),
         })
     }
 
@@ -266,8 +288,20 @@ impl RealElevation {
         self.attribution.as_deref()
     }
 
-    /// Bilinear height sample in meters at world (x, z). Clamps at raster edges.
+    /// Bilinear source height sample in meters at world (x, z). Clamps at raster edges.
     pub fn sample(&self, x: f32, z: f32) -> f32 {
+        self.sample_grid(&self.samples, x, z)
+    }
+
+    /// Bilinear terrain height with synthetic seabed fill. Real-elevation ocean
+    /// floor cells often clamp to sea level (0 m); the fill gives them a shallow
+    /// shore ramp and a deep open-ocean floor so flat sea-level ocean sits below
+    /// the water surface. Real negative shelves keep their source depth.
+    pub fn sample_seabed(&self, x: f32, z: f32) -> f32 {
+        self.sample_grid(&self.seabed_samples, x, z)
+    }
+
+    fn sample_grid(&self, samples: &[f32], x: f32, z: f32) -> f32 {
         let u = ((x - self.origin[0]) / self.size_m[0]).clamp(0.0, 1.0) * (self.width - 1) as f32;
         let v = ((z - self.origin[1]) / self.size_m[1]).clamp(0.0, 1.0) * (self.height - 1) as f32;
         let x0 = (u.floor() as u32).min(self.width - 2);
@@ -275,13 +309,90 @@ impl RealElevation {
         let fx = (u - x0 as f32).clamp(0.0, 1.0);
         let fz = (v - z0 as f32).clamp(0.0, 1.0);
         let index = |ix: u32, iz: u32| (iz * self.width + ix) as usize;
-        let ha = self.samples[index(x0, z0)];
-        let hb = self.samples[index(x0 + 1, z0)];
-        let hc = self.samples[index(x0, z0 + 1)];
-        let hd = self.samples[index(x0 + 1, z0 + 1)];
+        let ha = samples[index(x0, z0)];
+        let hb = samples[index(x0 + 1, z0)];
+        let hc = samples[index(x0, z0 + 1)];
+        let hd = samples[index(x0 + 1, z0 + 1)];
         ha * (1.0 - fx) * (1.0 - fz)
             + hb * fx * (1.0 - fz)
             + hc * (1.0 - fx) * fz
             + hd * fx * fz
     }
+}
+
+/// Replace ocean-floor cells at sea level (including tiny positive noise) with a
+/// synthetic depth ramp measured from the nearest dry land cell. Real cells
+/// below sea level and dry land stay untouched.
+fn synthetic_seabed_samples(
+    samples: &[f32],
+    width: u32,
+    height: u32,
+    sea_level: f32,
+    size_m: [f32; 2],
+) -> Vec<f32> {
+    let mut filled = samples.to_vec();
+    let needs_seabed = |value: f32| {
+        value >= sea_level - SEA_LEVEL_CLAMP_EPSILON && value <= sea_level + SYNTHETIC_SHORE_EPSILON
+    };
+    if !samples.iter().any(|&value| needs_seabed(value)) {
+        return filled;
+    }
+
+    let w = width as usize;
+    let h = height as usize;
+    let mut distance = vec![u32::MAX; w * h];
+    let mut queue = VecDeque::new();
+    for z in 0..h {
+        for x in 0..w {
+            let index = z * w + x;
+            if samples[index] > sea_level + SYNTHETIC_SHORE_EPSILON {
+                distance[index] = 0;
+                queue.push_back((x, z));
+            }
+        }
+    }
+
+    let cell_m = ((size_m[0] / (width - 1) as f32) + (size_m[1] / (height - 1) as f32)) * 0.5;
+    let depth_per_cell = cell_m * SYNTHETIC_SEABED_SLOPE;
+    let max_depth = SYNTHETIC_SEABED_MAX_DEPTH;
+
+    if queue.is_empty() {
+        for (index, &value) in samples.iter().enumerate() {
+            if needs_seabed(value) {
+                filled[index] = sea_level - max_depth;
+            }
+        }
+        return filled;
+    }
+
+    while let Some((x, z)) = queue.pop_front() {
+        let next = distance[z * w + x] + 1;
+        let mut relax = |nx: usize, nz: usize| {
+            let index = nz * w + nx;
+            if distance[index] > next {
+                distance[index] = next;
+                queue.push_back((nx, nz));
+            }
+        };
+        if x > 0 {
+            relax(x - 1, z);
+        }
+        if x + 1 < w {
+            relax(x + 1, z);
+        }
+        if z > 0 {
+            relax(x, z - 1);
+        }
+        if z + 1 < h {
+            relax(x, z + 1);
+        }
+    }
+
+    for (index, &value) in samples.iter().enumerate() {
+        if needs_seabed(value) {
+            let depth = (distance[index] as f32 * depth_per_cell).min(max_depth);
+            filled[index] = sea_level - depth;
+        }
+    }
+    filled
 }
