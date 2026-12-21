@@ -234,63 +234,27 @@ fn water_shading_samples_real_scene_depth_for_single_sample_and_msaa() {
 }
 
 #[test]
-fn real_elevation_seabed_keeps_open_ocean_deep_and_shelves_shallow() {
+fn real_elevation_uses_real_ocean_depths() {
     let real = RealElevation::load(Path::new(DEFAULT_ELEVATION_CONFIG)).expect("real elevation");
     let sea_level = real.sea_level();
     let sampler = HeightmapSampler::from_real(real.clone());
 
-    // Flat 0 m open ocean sits deep under the surface after seabed fill.
+    // Open ocean stores real bay depths.
     let open_ocean_xz = (-4000.0, 48.8);
-    let open_ocean_raw = real.sample(open_ocean_xz.0, open_ocean_xz.1);
-    assert!(open_ocean_raw.abs() < 1e-4);
-    let deep_floor = sampler.sample(open_ocean_xz.0, open_ocean_xz.1);
+    let open_ocean = real.sample(open_ocean_xz.0, open_ocean_xz.1);
     assert!(
-        deep_floor < sea_level - 15.0,
-        "expected deep synthetic ocean floor, got {deep_floor} m"
+        open_ocean < sea_level - 21.0,
+        "expected real deep bay floor below -21 m, got {open_ocean} m"
     );
+    assert_eq!(sampler.sample(open_ocean_xz.0, open_ocean_xz.1), open_ocean);
 
-    // Real shallow shelves below sea level keep their source depth.
-    let shallow_shelf = real.sample(-3000.0, 48.8);
+    // The outer bay is deeper, and the real shelf near the shore stays shallow.
+    let deep_water = real.sample(-6500.0, 2500.0);
+    assert!(deep_water < sea_level - 50.0, "expected deep offshore water, got {deep_water} m");
+    let shallow_shelf = real.sample(-5230.0, -3170.0);
     assert!(
-        shallow_shelf < -0.01 && shallow_shelf > -2.0,
-        "expected a shallow negative shelf, got {shallow_shelf} m"
-    );
-    let shelf_floor = sampler.sample(-3000.0, 48.8);
-    assert!(
-        (shelf_floor - shallow_shelf).abs() < 1e-4,
-        "real shallow shelf changed from {shallow_shelf} to {shelf_floor} m"
-    );
-
-    // A zero sea-level cell next to dry land gets a shallow synthetic ramp
-    // (one 20 m cell at the 0.02 slope = 0.4 m deep). A tiny positive noise cell
-    // at sea level is also treated as missing bathymetry.
-    let mut grid_heights = vec![0.0f32; 25];
-    for row in 0..5 {
-        grid_heights[row * 5 + 4] = 10.0; // dry land on the east edge
-    }
-    grid_heights[2 * 5] = 0.01; // 1 cm noise at the west edge
-    let shore = RealElevation::from_samples(
-        "synthetic-shore",
-        5,
-        5,
-        grid_heights,
-        [0.0, 0.0],
-        [80.0, 80.0],
-        0.0,
-    )
-    .expect("valid synthetic shore grid");
-    assert_eq!(shore.sample(60.0, 40.0), 0.0);
-    let shore_floor = shore.sample_seabed(60.0, 40.0);
-    assert!(
-        (shore_floor + 0.4).abs() < 1e-5,
-        "expected 0.4 m synthetic shore depth, got {shore_floor} m"
-    );
-
-    assert_eq!(shore.sample(0.0, 40.0), 0.01);
-    let noise_floor = shore.sample_seabed(0.0, 40.0);
-    assert!(
-        (noise_floor + 1.6).abs() < 1e-5,
-        "expected 1.6 m synthetic depth under sea-level noise, got {noise_floor} m"
+        shallow_shelf < sea_level - 0.5 && shallow_shelf > sea_level - 3.0,
+        "expected real shallow shelf depth, got {shallow_shelf} m"
     );
 }
 

@@ -34,18 +34,33 @@ fn real_elevation_asset_reads_terrarium_heights_and_sea_level() {
     assert_eq!(real.sea_level(), 0.0);
     assert_eq!(real.origin(), [-7216.0, -6680.0]);
     assert_eq!(real.size_m(), [12288.0, 12288.0]);
-    assert!(real.min_height() < real.sea_level(), "ocean bathymetry must be below sea level");
+    assert!(
+        real.min_height() < real.sea_level() - 150.0,
+        "ocean bathymetry must reach real bay depths below sea level"
+    );
     assert!(real.max_height() > 300.0, "regional terrain must include high hills");
-    assert!(real.attribution().unwrap_or("").contains("USGS"));
+    let attribution = real.attribution().unwrap_or("");
+    assert!(attribution.contains("USGS"));
+    assert!(attribution.contains("NOAA") && attribution.contains("Coastal Relief Model"));
 
     // The spawn point is dry ground, well above sea level.
     let spawn = real.sample(26.0, 113.0);
     assert!(spawn > 30.0 && spawn < 55.0, "real spawn height {}", spawn);
 
-    // The real ocean surface samples at or below sea level (most cells are exactly 0 m);
-    // a coastal channel north-west of spawn is below sea level.
-    assert!(real.sample(-3371.0, 48.8) <= real.sea_level());
-    assert!((real.sample(-3371.0, 48.8) - real.sea_level()).abs() < 0.01);
+    // The bay uses real ocean depths below sea level; deep and shallow samples differ,
+    // and a coastal channel north-west of spawn is also below sea level.
+    let bay_depth = real.sample(-3371.0, 48.8);
+    assert!(
+        bay_depth < real.sea_level() - 5.0 && bay_depth > real.sea_level() - 100.0,
+        "expected real bay depth, got {bay_depth} m"
+    );
+    let deep_offshore = real.sample(-6500.0, 2500.0);
+    assert!(deep_offshore < -50.0, "expected deep offshore depth, got {deep_offshore} m");
+    let shallow_shelf = real.sample(-5230.0, -3170.0);
+    assert!(
+        shallow_shelf < -0.5 && shallow_shelf > -3.0,
+        "expected real shallow shelf depth, got {shallow_shelf} m"
+    );
     assert!(real.sample(-311.0, -704.0) < real.sea_level());
 
     // Samples clamp to the raster edges outside the data bounds.

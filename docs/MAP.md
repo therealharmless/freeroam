@@ -37,9 +37,9 @@ Map chunks, roads, signs and heightmap sampling stay in absolute world coordinat
 
 ## Real elevation source
 
-`assets/elevation/los_angeles_region.json` points to `los_angeles_region.png` and sets `origin = [-7216, -6680]`, `size_m = [12288, 12288]` and `sea_level = 0.0`. The PNG is a 768 x 768 Terrarium heightmap stitched from z12 Mapzen Terrain Tiles `699-701 / 1635-1637` (AWS Open Data; USGS NED, SRTM and GMTED2010 sources). Heights span -6942..584 m; the spawn point maps to 43.5 m dry ground and the coast/ocean begins about 2.5 km west (ocean cells are mostly at 0 m, with some below-sea-level channels). The loader also supports 16-bit grayscale (`gray16`) heightmaps with configured `min_height`/`max_height`.
+`assets/elevation/los_angeles_region.json` points to `los_angeles_region.png` and sets `origin = [-7216, -6680]`, `size_m = [12288, 12288]` and `sea_level = 0.0`. The PNG is a 768 x 768 Terrarium heightmap stitched from z12 Mapzen Terrain Tiles `699-701 / 1635-1637` (AWS Open Data; USGS NED, SRTM and GMTED2010 sources). Real ocean depths come from NOAA NCEI's U.S. Coastal Relief Model - Southern California Version 2 (1 arc-second, Mean Sea Level), merged below sea level in the same raster. Heights span -211..584 m; the spawn point maps to 43.5 m dry ground and the coast/ocean begins about 2.5 km west with real shallow shelves and deep bay water. The loader also supports 16-bit grayscale (`gray16`) heightmaps with configured `min_height`/`max_height`.
 
-At startup `App` loads the source before creating the renderer and the world map. If the file is missing or invalid it logs a warning and uses the procedural terrain fallback with water at 45 m. `tests/real_elevation.rs` checks the asset, sea-level ocean water, bilinear sampling, Gray16 files, fallback behavior, road and building placement on the real terrain, and physics heightfield alignment.
+At startup `App` loads the source before creating the renderer and the world map. If the file is missing or invalid it logs a warning and uses the procedural terrain fallback with water at 45 m. `tests/real_elevation.rs` checks the asset, real ocean depths and sea-level ocean water, bilinear sampling, Gray16 files, fallback behavior, road and building placement on the real terrain, and physics heightfield alignment.
 
 ## Chunk data format and files
 

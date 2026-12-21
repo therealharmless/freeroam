@@ -1433,9 +1433,7 @@ impl HeightmapSampler {
     pub fn sample(&self, x: f32, z: f32) -> f32 {
         match &self.source {
             HeightmapSource::Procedural { origin_height } => self.raw_height(x, z) - *origin_height,
-            // Real ocean cells that clamp to sea level get synthetic seabed depth
-            // so flat open ocean sits below the water surface.
-            HeightmapSource::Real(elevation) => elevation.sample_seabed(x, z),
+            HeightmapSource::Real(elevation) => elevation.sample(x, z),
         }
     }
 
