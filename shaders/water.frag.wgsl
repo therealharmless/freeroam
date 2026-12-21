@@ -188,8 +188,7 @@ struct VertexOutput {
     @location(1) uv: vec2<f32>,
     @location(2) normal: vec3<f32>,
     @location(3) view_dir: vec3<f32>,
-    @location(4) depth: f32,
-    @location(5) water_surface_y: f32,
+    @location(4) water_surface_y: f32,
 }
 
 @group(0) @binding(0)
@@ -224,6 +223,9 @@ struct WaterUniform {
 @group(0) @binding(3)
 var<uniform> water: WaterUniform;
 
+@group(0) @binding(4)
+var<uniform> inverse_view_proj: mat4x4<f32>;
+
 @group(1) @binding(0)
 var normal_map_0: texture_2d<f32>;
 
@@ -242,14 +244,14 @@ var reflection_texture: texture_2d<f32>;
 @group(1) @binding(5)
 var refraction_texture: texture_2d<f32>;
 
-@group(1) @binding(6)
-var depth_texture: texture_2d<f32>;
-
 @group(1) @binding(7)
 var linear_sampler: sampler;
 
 @group(1) @binding(8)
 var repeat_sampler: sampler;
+
+@group(2) @binding(0)
+var scene_depth_texture: texture_2d<f32>;
 
 // Depth-only pre-pass entry point: color writes are masked off in the pipeline.
 @fragment
@@ -284,8 +286,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let n_dot_v = max(dot(final_normal, view_dir), 0.0);
     let fresnel = saturate(pow(1.0 - n_dot_v, water.fresnel_power) * water.fresnel_scale);
 
-    // Water color based on depth
-    let depth = calculate_water_depth(world_pos, input.depth);
+    // Water color based on the true distance to the ground
+    let depth = calculate_water_depth(input.position.xy, input.water_surface_y);
     let water_color = mix(water.water_color_deep, water.water_color_shallow, exp(-depth / water.depth_scale));
 
     // Reflection
@@ -293,7 +295,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let reflection_uv = calc_reflection_uv(reflect_dir);
     let reflection = textureSample(reflection_texture, linear_sampler, reflection_uv).rgb;
 
-    // Refraction
+    // Refraction offset grows with the real water depth
     let refract_dir = refract(-view_dir, final_normal, 1.0 / water.refractive_index);
     let refraction_uv = calc_refraction_uv(refract_dir, depth);
     let refraction = textureSample(refraction_texture, linear_sampler, refraction_uv).rgb;
@@ -343,11 +345,25 @@ fn perturb_normal(base_normal: vec3<f32>, detail_normal: vec3<f32>) -> vec3<f32>
     return normalize(base_normal + detail_normal * 0.3);
 }
 
-fn calculate_water_depth(world_pos: vec3<f32>, screen_depth: f32) -> f32 {
-    // No scene depth texture is sampled yet, so treat the water as a deep body.
-    // Using the water surface height here would give depth 0 and add white shore foam
-    // over the whole surface.
-    return max(water.depth_scale, 0.0);
+fn calculate_water_depth(pixel: vec2<f32>, water_surface_y: f32) -> f32 {
+    let depth_size = vec2<i32>(textureDimensions(scene_depth_texture));
+    let coord = clamp(vec2<i32>(pixel), vec2<i32>(0), depth_size - vec2<i32>(1));
+    let raw_depth = textureLoad(scene_depth_texture, coord, 0).r;
+
+    // Clear depth means no ground was drawn behind the water at this pixel.
+    if (raw_depth >= 1.0) {
+        return max(water.depth_scale, 0.0);
+    }
+
+    let size = vec2<f32>(depth_size);
+    let ndc = vec3<f32>(
+        (pixel.x / size.x) * 2.0 - 1.0,
+        1.0 - (pixel.y / size.y) * 2.0,
+        raw_depth,
+    );
+    let ground = inverse_view_proj * vec4<f32>(ndc, 1.0);
+    let ground_y = ground.y / ground.w;
+    return max(water_surface_y - ground_y, 0.0);
 }
 
 fn calc_reflection_uv(reflect_dir: vec3<f32>) -> vec2<f32> {
@@ -370,7 +386,7 @@ fn calculate_foam(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, 
     var foam = 0.0;
 
     // Shore foam (shallow water)
-    let shore_foam = smoothstep(2.0, 0.0, depth);
+    let shore_foam = 1.0 - smoothstep(0.0, 2.0, depth);
     foam += shore_foam * 0.5;
 
     // Wave crest foam (based on normal Y)

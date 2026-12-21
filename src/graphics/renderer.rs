@@ -79,6 +79,12 @@ pub struct Renderer {
     // Render targets
     pub depth_texture: Texture,
     pub depth_view: TextureView,
+    // Single-sample opaque scene depth copy sampled by water shading
+    scene_depth_texture: Texture,
+    scene_depth_view: TextureView,
+    water_depth_copy_pipeline: RenderPipeline,
+    water_depth_copy_layout: BindGroupLayout,
+    water_depth_copy_bind_group: BindGroup,
 
     // HDR scene targets: optional multisampled target resolved into hdr_texture,
     // then the post-processing chain (FXAA, bloom, tonemap)
@@ -484,6 +490,7 @@ impl Renderer {
 
         // Create depth texture (multisampled when MSAA is on)
         let (depth_texture, depth_view) = Self::create_depth_texture(&device, &surface_config, "Depth Texture", msaa_samples);
+        let (scene_depth_texture, scene_depth_view) = Self::create_scene_depth_texture(&device, size.width, size.height);
 
         // Create HDR scene target: MSAA target is resolved into the single-sample HDR texture
         let (hdr_texture, hdr_view, hdr_msaa) = Self::create_scene_target(&device, size.width, size.height, msaa_samples);
@@ -521,7 +528,12 @@ impl Renderer {
         let (global_uniform, global_buffer, global_bind_group) =
             Self::create_global_uniforms(&device, &pipeline_manager, &surface_config);
 
-        // Water: shares the camera, light and global uniform buffers; MSAA matches the HDR target
+        // Copy the opaque scene depth into a single-sample texture for water shading.
+        let (water_depth_copy_pipeline, water_depth_copy_layout, water_depth_copy_bind_group) =
+            Self::create_water_depth_copy(&device, msaa_samples, &depth_view);
+
+        // Water: shares the camera, light, global and inverse view-projection buffers;
+        // MSAA matches the HDR target
         let water = crate::graphics::water::WaterRenderer::new(
             &device,
             &queue,
@@ -530,6 +542,8 @@ impl Renderer {
             &camera_buffer,
             &light_buffer,
             &global_buffer,
+            &inv_view_proj_buffer,
+            &scene_depth_view,
             heightmap.sea_level(),
         );
 
@@ -584,6 +598,11 @@ impl Renderer {
             current_frame: 0,
             depth_texture,
             depth_view,
+            scene_depth_texture,
+            scene_depth_view,
+            water_depth_copy_pipeline,
+            water_depth_copy_layout,
+            water_depth_copy_bind_group,
             hdr_texture,
             hdr_view,
             hdr_msaa,
@@ -657,6 +676,92 @@ impl Renderer {
 
         let depth_view = depth_texture.create_view(&TextureViewDescriptor::default());
         (depth_texture, depth_view)
+    }
+
+    /// Create the single-sample scene depth copy target sampled by water shading.
+    fn create_scene_depth_texture(device: &Arc<Device>, width: u32, height: u32) -> (Texture, TextureView) {
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some("Water Scene Depth Texture"),
+            size: Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: crate::graphics::water::WATER_SCENE_DEPTH_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&TextureViewDescriptor::default());
+        (texture, view)
+    }
+
+    fn create_water_depth_copy_bind_group(device: &Device, layout: &BindGroupLayout, depth_view: &TextureView) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Water Depth Copy Bind Group"),
+            layout,
+            entries: &[BindGroupEntry { binding: 0, resource: BindingResource::TextureView(depth_view) }],
+        })
+    }
+
+    /// Create the full-screen pass that copies opaque scene depth into a
+    /// single-sample R32Float texture for water shading.
+    fn create_water_depth_copy(
+        device: &Device,
+        sample_count: u32,
+        depth_view: &TextureView,
+    ) -> (RenderPipeline, BindGroupLayout, BindGroup) {
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Water Depth Copy Layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: sample_count > 1,
+                },
+                count: None,
+            }],
+        });
+        let bind_group = Self::create_water_depth_copy_bind_group(device, &layout, depth_view);
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Water Depth Copy Shader"),
+            source: ShaderSource::Wgsl(crate::graphics::water::scene_depth_copy_shader(sample_count).into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("Water Depth Copy Pipeline Layout"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Water Depth Copy Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(ColorTargetState {
+                    format: crate::graphics::water::WATER_SCENE_DEPTH_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        (pipeline, layout, bind_group)
     }
 
     /// Create the offscreen HDR scene targets. Returns the single-sample resolved target
@@ -1645,6 +1750,7 @@ impl Renderer {
         }
         self.render_lighting_pass(&mut encoder, frame)?;
         self.render_sky_pass(&mut encoder, frame)?;
+        self.render_water_depth_copy(&mut encoder)?;
         self.render_transparent_pass(&mut encoder, frame)?;
         self.render_post_process(&mut encoder, frame)?;
 
@@ -2039,6 +2145,27 @@ impl Renderer {
         Ok(())
     }
 
+    fn render_water_depth_copy(&self, encoder: &mut CommandEncoder) -> Result<()> {
+        let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Water Depth Copy Pass"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &self.scene_depth_view,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        render_pass.set_pipeline(&self.water_depth_copy_pipeline);
+        render_pass.set_bind_group(0, &self.water_depth_copy_bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+        Ok(())
+    }
+
     fn render_transparent_pass(&mut self, encoder: &mut CommandEncoder, frame: &Frame) -> Result<()> {
         // Transparent objects (water, glass, particles). This is the last scene pass, so the
         // MSAA target resolves into the single-sample HDR texture here.
@@ -2065,7 +2192,8 @@ impl Renderer {
         render_pass.set_bind_group(4, &self.shadow_bind_group, &[]);
         self.draw_blended_models(&mut render_pass);
 
-        // Water: depth-only pre-pass, then alpha blend with a depth test and no depth write
+        // Water: samples the opaque scene depth copy, runs a depth-only pre-pass,
+        // then alpha blends with a depth test and no depth write
         self.water.render(&mut render_pass);
 
         Ok(())
@@ -2142,6 +2270,15 @@ impl Renderer {
         let (depth_texture, depth_view) = Self::create_depth_texture(&self.device, &self.surface_config, "Depth Texture", self.msaa_samples);
         self.depth_texture = depth_texture;
         self.depth_view = depth_view;
+        self.water_depth_copy_bind_group = Self::create_water_depth_copy_bind_group(
+            &self.device,
+            &self.water_depth_copy_layout,
+            &self.depth_view,
+        );
+        let (scene_depth_texture, scene_depth_view) = Self::create_scene_depth_texture(&self.device, width, height);
+        self.scene_depth_texture = scene_depth_texture;
+        self.scene_depth_view = scene_depth_view;
+        self.water.set_scene_depth_view(&self.device, &self.scene_depth_view);
 
         // Recreate HDR scene targets, FXAA/bloom targets and their bind groups
         let (hdr_texture, hdr_view, hdr_msaa) = Self::create_scene_target(&self.device, width, height, self.msaa_samples);

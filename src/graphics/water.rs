@@ -8,10 +8,12 @@
 //! an offset from the base sea level; the vertex shader adds the base `water_level` and
 //! the Gerstner wave displacement. Without loaded chunks, the mesh is a radial plane at
 //! the base water level.
+//! A single-sample scene depth copy feeds the water shader, so shallow and deep
+//! color, shore foam, refraction and caustics use the real distance to the ground.
 //! Bindings match `shaders/water.vert.wgsl` and `shaders/water.frag.wgsl`:
-//! - group 0: camera, light, global and water uniforms
-//! - group 1: normal maps, foam, caustics, reflection, refraction, depth placeholder
-//!   and two samplers
+//! - group 0: camera, light, global and water uniforms, and inverse view-projection
+//! - group 1: normal maps, foam, caustics, reflection, refraction and two samplers
+//! - group 2: single-sample scene depth copy
 
 use crate::graphics::camera::Camera;
 use crate::world::map::{MapUpdate, WorldMap};
@@ -111,6 +113,22 @@ pub struct ChunkWaterSurface {
 const WATER_CHUNK_SEGMENTS: u32 = 16;
 /// How far outer ocean slabs extend beyond the loaded chunk bounds.
 const OUTER_OCEAN_EXTENT: f32 = 6000.0;
+
+/// Format of the single-sample scene depth copy sampled by water shading.
+pub const WATER_SCENE_DEPTH_FORMAT: TextureFormat = TextureFormat::R32Float;
+
+/// Water fragment shader source.
+pub const WATER_FRAGMENT_SHADER: &str = include_str!("../../shaders/water.frag.wgsl");
+
+/// Shader source for the scene depth copy pass. A multisampled depth source needs
+/// a different WGSL texture type than a single-sample source.
+pub fn scene_depth_copy_shader(sample_count: u32) -> &'static str {
+    if sample_count > 1 {
+        include_str!("../../shaders/water_depth_copy_msaa.wgsl")
+    } else {
+        include_str!("../../shaders/water_depth_copy.wgsl")
+    }
+}
 
 /// Build the water mesh from loaded chunk data. Each loaded chunk with water gets
 /// a grid at its own water level; outer ocean slabs cover everything outside the
@@ -402,6 +420,8 @@ pub struct WaterRenderer {
     depth_pipeline: RenderPipeline,
     bind_group_0: BindGroup,
     bind_group_1: BindGroup,
+    scene_depth_layout: BindGroupLayout,
+    scene_depth_bind_group: BindGroup,
     water_buffer: Buffer,
     uniform: WaterUniform,
     vertex_buffer: Buffer,
@@ -436,9 +456,11 @@ impl WaterRenderer {
         camera_buffer: &Buffer,
         light_buffer: &Buffer,
         global_buffer: &Buffer,
+        inv_view_proj_buffer: &Buffer,
+        scene_depth_view: &TextureView,
         water_level: f32,
     ) -> Self {
-        // Group 0: camera, light, global, water uniforms
+        // Group 0: camera, light, global, water uniforms and inverse view-projection
         let group0_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Water Uniform Layout"),
             entries: &[
@@ -463,6 +485,12 @@ impl WaterRenderer {
                 BindGroupLayoutEntry {
                     binding: 3,
                     visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
@@ -495,10 +523,22 @@ impl WaterRenderer {
                 texture_entry(3), // caustics
                 texture_entry(4), // reflection
                 texture_entry(5), // refraction
-                texture_entry(6), // depth placeholder (unused by the shader)
                 sampler_entry(7), // linear sampler
                 sampler_entry(8), // repeat sampler
             ],
+        });
+        let scene_depth_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Water Scene Depth Layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
         });
 
         // Placeholder textures (Rgba8Unorm, linear values)
@@ -508,7 +548,6 @@ impl WaterRenderer {
         let caustics = Self::create_texture(device, queue, "Water Caustics", 1, 1, &[0, 0, 0, 255]);
         let reflection = Self::create_sky_texture(device, queue, "Water Reflection");
         let refraction = Self::create_texture(device, queue, "Water Refraction", 1, 1, &[8, 40, 64, 255]);
-        let depth_placeholder = Self::create_texture(device, queue, "Water Depth Placeholder", 1, 1, &[255, 255, 255, 255]);
 
         let linear_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("Water Linear Sampler"),
@@ -568,6 +607,7 @@ impl WaterRenderer {
                 BindGroupEntry { binding: 1, resource: light_buffer.as_entire_binding() },
                 BindGroupEntry { binding: 2, resource: global_buffer.as_entire_binding() },
                 BindGroupEntry { binding: 3, resource: water_buffer.as_entire_binding() },
+                BindGroupEntry { binding: 4, resource: inv_view_proj_buffer.as_entire_binding() },
             ],
         });
 
@@ -581,11 +621,11 @@ impl WaterRenderer {
                 BindGroupEntry { binding: 3, resource: BindingResource::TextureView(&caustics) },
                 BindGroupEntry { binding: 4, resource: BindingResource::TextureView(&reflection) },
                 BindGroupEntry { binding: 5, resource: BindingResource::TextureView(&refraction) },
-                BindGroupEntry { binding: 6, resource: BindingResource::TextureView(&depth_placeholder) },
                 BindGroupEntry { binding: 7, resource: BindingResource::Sampler(&linear_sampler) },
                 BindGroupEntry { binding: 8, resource: BindingResource::Sampler(&repeat_sampler) },
             ],
         });
+        let scene_depth_bind_group = Self::create_scene_depth_bind_group(device, &scene_depth_layout, scene_depth_view);
 
         // Pipeline
         let water_vertex = device.create_shader_module(ShaderModuleDescriptor {
@@ -594,12 +634,12 @@ impl WaterRenderer {
         });
         let water_fragment = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Water Fragment Shader"),
-            source: ShaderSource::Wgsl(include_str!("../../shaders/water.frag.wgsl").into()),
+            source: ShaderSource::Wgsl(WATER_FRAGMENT_SHADER.into()),
         });
 
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("Water Pipeline Layout"),
-            bind_group_layouts: &[&group0_layout, &group1_layout],
+            bind_group_layouts: &[&group0_layout, &group1_layout, &scene_depth_layout],
             push_constant_ranges: &[],
         });
 
@@ -712,6 +752,8 @@ impl WaterRenderer {
             depth_pipeline,
             bind_group_0,
             bind_group_1,
+            scene_depth_layout,
+            scene_depth_bind_group,
             water_buffer,
             uniform,
             vertex_buffer,
@@ -764,6 +806,23 @@ impl WaterRenderer {
     /// Number of loaded map chunks available to water rendering.
     pub fn chunk_count(&self) -> usize {
         self.chunks.len()
+    }
+
+    /// Point the water shader at a new single-sample scene depth texture, such as
+    /// after a resize.
+    pub fn set_scene_depth_view(&mut self, device: &Device, view: &TextureView) {
+        self.scene_depth_bind_group = Self::create_scene_depth_bind_group(device, &self.scene_depth_layout, view);
+    }
+
+    fn create_scene_depth_bind_group(device: &Device, layout: &BindGroupLayout, view: &TextureView) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Water Scene Depth Bind Group"),
+            layout,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(view),
+            }],
+        })
     }
 
     fn rebuild_mesh(&mut self, device: &Device, origin: Vec3) {
@@ -883,6 +942,7 @@ impl WaterRenderer {
         }
         render_pass.set_bind_group(0, &self.bind_group_0, &[]);
         render_pass.set_bind_group(1, &self.bind_group_1, &[]);
+        render_pass.set_bind_group(2, &self.scene_depth_bind_group, &[]);
         render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         render_pass.set_index_buffer(self.index_buffer.slice(..), IndexFormat::Uint32);
         render_pass.set_pipeline(&self.depth_pipeline);

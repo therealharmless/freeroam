@@ -3,7 +3,10 @@
 use freeroam::graphics::terrain::{
     terrain_vertex_height, HeightmapSampler, TerrainChunkData,
 };
-use freeroam::graphics::water::{build_water_geometry, ChunkWaterSurface};
+use freeroam::graphics::water::{
+    build_water_geometry, scene_depth_copy_shader, ChunkWaterSurface,
+    WATER_FRAGMENT_SHADER, WATER_SCENE_DEPTH_FORMAT,
+};
 use freeroam::world::chunk_format::{ChunkData, ChunkObjectRecords};
 use freeroam::world::map::MapChunk;
 use freeroam::world::streaming::ChunkCoord;
@@ -196,4 +199,67 @@ fn water_geometry_adds_edges_between_different_water_levels() {
     let (dry_vertices, _) = build_water_geometry(&[high, dry], base_level, Vec3::ZERO);
     assert_eq!(count_at(&dry_vertices, 256.0, 16.0, 2.0), 1);
     assert_eq!(count_at(&dry_vertices, 256.0, 16.0, 0.0), 0);
+}
+
+#[test]
+fn water_shading_samples_real_scene_depth_for_single_sample_and_msaa() {
+    assert_eq!(WATER_SCENE_DEPTH_FORMAT, wgpu::TextureFormat::R32Float);
+
+    // The depth copy pass reads single-sample depth directly and multisampled depth
+    // with the multisampled texture type, then writes raw depth for the water shader.
+    let single = scene_depth_copy_shader(1);
+    assert!(single.contains("texture_depth_2d"));
+    assert!(!single.contains("texture_depth_multisampled_2d"));
+    assert!(single.contains("textureLoad("));
+
+    let msaa = scene_depth_copy_shader(4);
+    assert!(msaa.contains("texture_depth_multisampled_2d"));
+    assert!(msaa.contains("textureNumSamples"));
+    assert!(msaa.contains("textureLoad("));
+
+    // Water samples the copied depth, unprojects it with the inverse view-projection,
+    // and measures the water column against the chunk surface height.
+    assert!(WATER_FRAGMENT_SHADER.contains("@group(2) @binding(0)"));
+    assert!(WATER_FRAGMENT_SHADER.contains("var scene_depth_texture: texture_2d<f32>;"));
+    assert!(WATER_FRAGMENT_SHADER.contains("textureLoad(scene_depth_texture"));
+    assert!(WATER_FRAGMENT_SHADER.contains("inverse_view_proj * vec4<f32>(ndc, 1.0)"));
+    assert!(WATER_FRAGMENT_SHADER.contains("water_surface_y - ground_y"));
+    assert!(WATER_FRAGMENT_SHADER.contains("1.0 - smoothstep(0.0, 2.0, depth)"));
+}
+
+#[test]
+fn water_depth_unprojects_scene_depth_to_ground_height() {
+    use freeroam::graphics::camera::Camera;
+    use glam::{Vec4, Vec3 as GlamVec3};
+
+    let camera = Camera::new(
+        Vec3::new(26.0, 75.0, 113.0),
+        Vec3::new(21.0, 54.5, 139.5),
+        16.0 / 9.0,
+    );
+    let view_proj = camera.view_proj_matrix();
+    let inverse_view_proj = view_proj.inverse();
+    let width = 1920.0_f32;
+    let height = 1080.0_f32;
+    let ground = GlamVec3::new(21.0, 45.0, 139.5);
+
+    // Project a visible ground point, convert its NDC position to a pixel and back
+    // with the same mapping as the water shader, then reconstruct the ground point.
+    let clip = view_proj * ground.extend(1.0);
+    let ndc = clip.truncate() / clip.w;
+    assert!(ndc.z > 0.0 && ndc.z < 1.0);
+    let pixel_x = (ndc.x * 0.5 + 0.5) * width;
+    let pixel_y = (1.0 - (ndc.y * 0.5 + 0.5)) * height;
+    let rebuilt_ndc = GlamVec3::new(
+        (pixel_x / width) * 2.0 - 1.0,
+        (1.0 - pixel_y / height) * 2.0 - 1.0,
+        ndc.z,
+    );
+    let ground_h = inverse_view_proj * Vec4::new(rebuilt_ndc.x, rebuilt_ndc.y, rebuilt_ndc.z, 1.0);
+    let ground_rebuilt = ground_h.truncate() / ground_h.w;
+
+    let water_surface_y = 60.0_f32;
+    let depth = (water_surface_y - ground_rebuilt.y).max(0.0);
+    assert!((ground_rebuilt.y - ground.y).abs() < 1e-2);
+    assert!((depth - 15.0).abs() < 1e-2);
 }

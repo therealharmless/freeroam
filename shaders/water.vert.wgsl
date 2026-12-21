@@ -197,8 +197,7 @@ struct VertexOutput {
     @location(1) uv: vec2<f32>,
     @location(2) normal: vec3<f32>,
     @location(3) view_dir: vec3<f32>,
-    @location(4) depth: f32,
-    @location(5) water_surface_y: f32,
+    @location(4) water_surface_y: f32,
 }
 
 @group(0) @binding(0)
@@ -332,9 +331,6 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 
     // Transform to clip space
     output.position = camera.view_proj * vec4<f32>(output.world_pos, 1.0);
-
-    // Depth for foam/shallow calculations
-    output.depth = output.position.z / output.position.w;
 
     return output;
 }
