@@ -416,6 +416,17 @@ struct WaterUniform {
 
 const _: () = assert!(std::mem::size_of::<WaterUniform>() == 224);
 
+/// Depth of a camera below the local water surface in meters (0 when the camera
+/// is above the surface or over dry ground). `water_depth` is the water column
+/// depth at the camera XZ, so dry land stays dry even below the sea-level height.
+pub fn camera_underwater_depth(camera_y: f32, water_level: f32, water_depth: f32) -> f32 {
+    if water_depth > 0.0 && camera_y < water_level {
+        water_level - camera_y
+    } else {
+        0.0
+    }
+}
+
 /// Water renderer: owns the pipeline, bind groups, buffers and water parameters.
 pub struct WaterRenderer {
     pipeline: RenderPipeline,

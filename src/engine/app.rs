@@ -618,6 +618,18 @@ impl App {
         let device = renderer.device_arc();
         let queue = renderer.queue_arc();
 
+        // Underwater camera view: sample the water at the camera's absolute XZ.
+        let camera_abs = self.origin.absolute_vec3(renderer.camera.position);
+        let underwater_depth = match &self.world_map {
+            Some(map) => crate::graphics::water::camera_underwater_depth(
+                camera_abs.y,
+                map.water_level_at(camera_abs.x, camera_abs.z),
+                map.water_depth_at(camera_abs.x, camera_abs.z),
+            ),
+            None => 0.0,
+        };
+        renderer.set_underwater_depth(underwater_depth);
+
         // Begin frame
         let frame = renderer.begin_frame()?;
         // Measure CPU render work after the surface acquire wait.

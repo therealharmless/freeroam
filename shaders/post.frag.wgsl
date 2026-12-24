@@ -15,6 +15,9 @@ struct GlobalUniform {
     _padding: vec2<f32>,
     frame_index: u32,
     _padding2: vec3<f32>,
+    underwater_depth: f32,
+    _padding3: vec3<f32>,
+    _padding4: f32,
 }
 
 @group(0) @binding(0)
@@ -28,6 +31,24 @@ var bloom_texture: texture_2d<f32>;
 
 @group(1) @binding(2)
 var linear_sampler_: sampler;
+
+// Single-sample opaque scene depth copy, used to measure fog distance underwater.
+@group(1) @binding(3)
+var scene_depth_texture: texture_2d<f32>;
+
+@group(1) @binding(4)
+var<uniform> inverse_view_proj: mat4x4<f32>;
+
+struct CameraUniform {
+    view_proj: mat4x4<f32>,
+    view: mat4x4<f32>,
+    proj: mat4x4<f32>,
+    position: vec3<f32>,
+    _padding: f32,
+}
+
+@group(1) @binding(5)
+var<uniform> camera: CameraUniform;
 
 // ACES tone mapping
 fn aces_tonemap(color: vec3<f32>) -> vec3<f32> {
@@ -55,6 +76,33 @@ fn film_grain(color: vec3<f32>, uv: vec2<f32>, frame: u32) -> vec3<f32> {
     return color + (noise - 0.5) * 2.0 * grain_amount;
 }
 
+// Underwater camera view: blue tint and distance fog. The effect fades in over the
+// first 0.35 m below the surface so crossing the surface is not a hard cut.
+fn apply_underwater(color_in: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let enter = clamp(global.underwater_depth / 0.35, 0.0, 1.0);
+    let fog_color = vec3<f32>(0.05, 0.19, 0.32);
+    let tint = vec3<f32>(0.60, 0.82, 1.0);
+
+    // Distance to the opaque scene from the single-sample depth copy. Clear depth
+    // (sky or the water surface) keeps its own shading and gets no distance fog.
+    let depth_size = vec2<i32>(textureDimensions(scene_depth_texture));
+    let coord = clamp(vec2<i32>(pixel), vec2<i32>(0), depth_size - vec2<i32>(1));
+    let raw_depth = textureLoad(scene_depth_texture, coord, 0).r;
+    var fog_distance = 0.0;
+    if (raw_depth < 0.9999) {
+        let ndc = vec3<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, raw_depth);
+        let clip = inverse_view_proj * vec4<f32>(ndc, 1.0);
+        let scene_pos = clip.xyz / clip.w;
+        fog_distance = length(scene_pos - camera.position);
+    }
+
+    var color = color_in * tint;
+    let distance_fog = 1.0 - exp(-fog_distance * 0.075);
+    let fog = clamp(distance_fog + 0.10, 0.0, 1.0) * enter;
+    color = mix(color, fog_color, fog);
+    return color;
+}
+
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let uv = input.uv;
@@ -64,6 +112,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
     // Combine scene + bloom (linear HDR); the scene is already FXAA-smoothed
     var color = scene_color + bloom * 0.8;
+
+    if (global.underwater_depth > 0.0) {
+        color = apply_underwater(color, input.position.xy, uv);
+    }
 
     color = aces_tonemap(color);
     color = vignette(color, uv);

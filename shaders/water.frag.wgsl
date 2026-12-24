@@ -275,6 +275,11 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // Blend normal maps
     let detail_normal = normalize(normal_map_0_sample + normal_map_1_sample * 0.5);
 
+    // Camera below this surface: draw the underside of the water and stop here.
+    if (camera.position.y < input.water_surface_y) {
+        return underwater_surface(world_pos, view_dir, normal, detail_normal);
+    }
+
     // Perturb normal with detail
     let final_normal = perturb_normal(normal, detail_normal);
 
@@ -324,18 +329,36 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     color += foam_color;
     color += caustics * 0.3;
 
-    // Underwater fog if camera is underwater (uses this surface's chunk water level)
-    let camera_underwater = camera.position.y < input.water_surface_y;
-    if (camera_underwater) {
-        let underwater_fog = vec3<f32>(0.1, 0.3, 0.5);
-        let fog_factor = 1.0 - exp(-length(camera.position - world_pos) * 0.1);
-        color = mix(color, underwater_fog, fog_factor);
-    }
-
     // Alpha (for transparency sorting)
     let alpha = 1.0 - fresnel * 0.3;
 
     // Output linear HDR; tonemapping and gamma are done in the post pass
+    return vec4<f32>(color, alpha);
+}
+
+// Shared with the post-process underwater view (`post.frag.wgsl`).
+const UNDERWATER_FOG_COLOR: vec3<f32> = vec3<f32>(0.05, 0.19, 0.32);
+const UNDERWATER_FOG_DENSITY: f32 = 0.05;
+
+// Underside of the water surface seen from below: Snell's window shows the bright
+// sky above within about 48.6 degrees of vertical; glancing angles mirror the dark water.
+fn underwater_surface(world_pos: vec3<f32>, view_dir: vec3<f32>, surface_normal: vec3<f32>, detail_normal: vec3<f32>) -> vec4<f32> {
+    // Looking up from below, the surface normal points away from the camera.
+    let cos_up = saturate(dot(surface_normal, -view_dir));
+    // Ripple detail wobbles the window edge.
+    let ripple = detail_normal.x * 0.6 + detail_normal.z * 0.4;
+    let window = smoothstep(0.62, 0.72, cos_up + ripple * 0.05);
+    // Through the window the sky is bright; at glancing angles the surface mirrors the water.
+    // Wave slope adds light and dark bands so the ceiling reads as moving water.
+    let sky = mix(vec3<f32>(0.56, 0.84, 0.98), vec3<f32>(0.86, 0.97, 1.00), saturate(0.5 + (surface_normal.x + surface_normal.z) * 1.5)) + vec3<f32>(0.22, 0.15, 0.05) * (0.5 + 0.5 * ripple);
+    let reflection = (water.water_color_shallow * 0.28 + water.water_color_deep * 0.22) * (0.8 + 0.4 * saturate(0.5 + (surface_normal.x - surface_normal.z) * 1.5));
+    var color = mix(reflection, sky, window);
+    let dist = length(camera.position - world_pos);
+    let fog = 1.0 - exp(-dist * UNDERWATER_FOG_DENSITY);
+    color = mix(color, UNDERWATER_FOG_COLOR, fog);
+    // The window stays see-through so the scene above the surface shows through;
+    // the mirror angles are nearly opaque.
+    let alpha = mix(0.94, 0.55, window);
     return vec4<f32>(color, alpha);
 }
 

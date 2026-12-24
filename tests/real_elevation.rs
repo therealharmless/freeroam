@@ -1,6 +1,7 @@
 //! Checks for real elevation terrain: loader, sea level, roads, buildings and physics.
 
 use freeroam::graphics::terrain::HeightmapSampler;
+use freeroam::graphics::water::camera_underwater_depth;
 use freeroam::physics::chunk_stream::ChunkPhysics;
 use freeroam::physics::world::{PhysicsConfig, PhysicsLayer, PhysicsWorld};
 use freeroam::world::elevation::{ElevationEncoding, RealElevation};
@@ -376,4 +377,24 @@ fn physics_heightfields_match_real_terrain_and_building_colliders() {
         "building roof hit {} vs collider top {roof_y}",
         hit.position.y
     );
+}
+
+#[test]
+fn underwater_camera_depth_needs_water_and_a_camera_below_the_surface() {
+    let sampler = real_sampler();
+    let mut map = WorldMap::from_sampler(256.0, 65, 2, sampler);
+    map.update(Vec3::new(-4000.0, 0.0, 48.8));
+
+    // Deep ocean: the water level is sea level and the camera below it is underwater.
+    let ocean_level = map.water_level_at(-4000.0, 48.8);
+    let ocean_depth = map.water_depth_at(-4000.0, 48.8);
+    assert!(ocean_depth > 5.0, "expected deep ocean at (-4000, 48.8), got {ocean_depth} m");
+    assert_eq!(camera_underwater_depth(ocean_level - 2.0, ocean_level, ocean_depth), 2.0);
+    assert_eq!(camera_underwater_depth(ocean_level, ocean_level, ocean_depth), 0.0);
+    assert_eq!(camera_underwater_depth(ocean_level + 1.0, ocean_level, ocean_depth), 0.0);
+
+    // Dry land: a camera below sea level height is not underwater.
+    let land_level = map.water_level_at(26.0, 113.0);
+    assert_eq!(map.water_depth_at(26.0, 113.0), 0.0);
+    assert_eq!(camera_underwater_depth(land_level - 2.0, land_level, 0.0), 0.0);
 }

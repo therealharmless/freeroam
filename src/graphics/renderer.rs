@@ -159,6 +159,8 @@ pub struct Renderer {
 
     // Water plane (drawn in the transparent pass)
     water: crate::graphics::water::WaterRenderer,
+    // Camera depth below the water surface in meters (0 above water); drives the underwater post effect
+    underwater_depth: f32,
 
     // Debug
     pub wireframe: bool,
@@ -271,7 +273,8 @@ pub struct LightUniform {
 }
 
 /// Global uniform buffer (time, resolution, etc.)
-/// Layout matches the WGSL GlobalUniform (48 bytes, vec3 aligned to 16).
+/// Layout matches the WGSL GlobalUniform (64 bytes, vec3 aligned to 16).
+/// `underwater_depth` is read by `post.frag.wgsl`; other shaders use the first 48 bytes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GlobalUniform {
@@ -282,8 +285,12 @@ pub struct GlobalUniform {
     frame_index: u32,
     _pad_scalar: f32,
     _padding2: [f32; 3],
+    underwater_depth: f32,
+    _pad_underwater: [f32; 3],
     _pad_end: f32,
 }
+
+const _: () = assert!(std::mem::size_of::<GlobalUniform>() == 64);
 
 /// Per-material uniform (group 3, binding 6). Matches MaterialUniform in pbr.frag.wgsl.
 #[repr(C)]
@@ -509,7 +516,6 @@ impl Renderer {
         let bloom_extract_bind_group = Self::create_effect_bind_group(&device, &pipeline_manager.effect_bind_group_layout, &hdr_view, &post_linear_sampler);
         let bloom_blur_h_bind_group = Self::create_effect_bind_group(&device, &pipeline_manager.effect_bind_group_layout, &post_targets.bloom_a_view, &post_linear_sampler);
         let bloom_blur_v_bind_group = Self::create_effect_bind_group(&device, &pipeline_manager.effect_bind_group_layout, &post_targets.bloom_b_view, &post_linear_sampler);
-        let post_bind_group = Self::create_post_bind_group(&device, &pipeline_manager, &post_targets.fxaa_view, &post_targets.bloom_a_view, &post_linear_sampler);
 
         // Create camera: close view of the test cubes on the sunlit hill near (20, 140).
         // The camera sits on the sun side so lit cube faces and cast shadows are both visible.
@@ -527,6 +533,18 @@ impl Renderer {
             Self::create_light_uniforms(&device, &pipeline_manager);
         let (global_uniform, global_buffer, global_bind_group) =
             Self::create_global_uniforms(&device, &pipeline_manager, &surface_config);
+        // Created after the camera uniforms: the underwater post pass samples the
+        // scene depth copy and uses the inverse view-projection and camera buffers.
+        let post_bind_group = Self::create_post_bind_group(
+            &device,
+            &pipeline_manager,
+            &post_targets.fxaa_view,
+            &post_targets.bloom_a_view,
+            &post_linear_sampler,
+            &scene_depth_view,
+            &inv_view_proj_buffer,
+            &camera_buffer,
+        );
 
         // Copy the opaque scene depth into a single-sample texture for water shading.
         let (water_depth_copy_pipeline, water_depth_copy_layout, water_depth_copy_bind_group) =
@@ -650,6 +668,7 @@ impl Renderer {
             next_model_id: 1,
             terrain,
             water,
+            underwater_depth: 0.0,
             wireframe: false,
             show_bounds: false,
             frame_start: std::time::Instant::now(),
@@ -870,6 +889,9 @@ impl Renderer {
         scene_view: &TextureView,
         bloom_view: &TextureView,
         linear_sampler: &Sampler,
+        scene_depth_view: &TextureView,
+        inverse_view_proj_buffer: &Buffer,
+        camera_buffer: &Buffer,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("Post Bind Group"),
@@ -878,6 +900,9 @@ impl Renderer {
                 BindGroupEntry { binding: 0, resource: BindingResource::TextureView(scene_view) },
                 BindGroupEntry { binding: 1, resource: BindingResource::TextureView(bloom_view) },
                 BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear_sampler) },
+                BindGroupEntry { binding: 3, resource: BindingResource::TextureView(scene_depth_view) },
+                BindGroupEntry { binding: 4, resource: inverse_view_proj_buffer.as_entire_binding() },
+                BindGroupEntry { binding: 5, resource: camera_buffer.as_entire_binding() },
             ],
         })
     }
@@ -960,6 +985,8 @@ impl Renderer {
             frame_index: 0,
             _pad_scalar: 0.0,
             _padding2: [0.0, 0.0, 0.0],
+            underwater_depth: 0.0,
+            _pad_underwater: [0.0, 0.0, 0.0],
             _pad_end: 0.0,
         };
 
@@ -1824,6 +1851,7 @@ impl Renderer {
         self.global_uniform.time = time.total_seconds();
         self.global_uniform.delta_time = time.delta_seconds();
         self.global_uniform.frame_index = time.frame as u32;
+        self.global_uniform.underwater_depth = self.underwater_depth;
         self.queue.write_buffer(&self.global_buffer, 0, bytemuck::bytes_of(&self.global_uniform));
     }
 
@@ -2303,6 +2331,9 @@ impl Renderer {
             &self.fxaa_view,
             &self.bloom_a_view,
             &self.post_linear_sampler,
+            &self.scene_depth_view,
+            &self.inv_view_proj_buffer,
+            &self.camera_buffer,
         );
 
         // Update camera aspect
@@ -2318,6 +2349,12 @@ impl Renderer {
     /// Set wireframe mode
     pub fn set_wireframe(&mut self, wireframe: bool) {
         self.wireframe = wireframe;
+    }
+
+    /// Set how far the camera is below the water surface in meters (0 above water).
+    /// The post pass uses this for the blue underwater tint and fog.
+    pub fn set_underwater_depth(&mut self, depth: f32) {
+        self.underwater_depth = depth.max(0.0);
     }
 
     /// Reload shaders

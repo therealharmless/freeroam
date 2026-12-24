@@ -47,11 +47,11 @@ Each frame, `App` does these steps:
 5. **Terrain pass**: draw terrain tiles into the same HDR target with the terrain pipeline.
 6. **Sky pass**: full-screen sky triangle with depth test at the far plane.
 7. **Scene depth copy pass**: copy opaque scene depth into a single-sample `R32Float` texture (`Water Scene Depth Texture`) for water shading. With MSAA on, the pass reads the nearest sample of the multisampled depth attachment; the depth attachment is not bound during this pass. Water samples this copy to get the real distance from the surface to the ground.
-8. **Transparent pass**: draw alpha-blended glTF materials, then the water plane. Water samples the scene depth copy, draws a depth-only pre-pass that writes water depth, then alpha blends with a depth test and no depth write. Shallow and deep color, shore foam, refraction offset and caustics use the real water depth; real NOAA ocean depths in the bundled heightmap make open ocean deep, and any remaining zero column falls back to deep water. Vertical edge strips close steps where adjacent water levels differ. This is the last scene pass, so the multisampled target resolves into the single-sample HDR texture here.
+8. **Transparent pass**: draw alpha-blended glTF materials, then the water plane. Water samples the scene depth copy, draws a depth-only pre-pass that writes water depth, then alpha blends with a depth test and no depth write. Shallow and deep color, shore foam, refraction offset and caustics use the real water depth; real NOAA ocean depths in the bundled heightmap make open ocean deep, and any remaining zero column falls back to deep water. Vertical edge strips close steps where adjacent water levels differ. When the camera is below the water surface, the water fragment shader draws the underside instead: a bright Snell's window where the view looks up near vertical, dark mirror tones at glancing angles, with underwater fog. This is the last scene pass, so the multisampled target resolves into the single-sample HDR texture here.
 9. **Post-processing**:
    - FXAA pass (resolved HDR texture to the FXAA target),
    - bloom extract and two blur pairs on half-resolution targets,
-   - final pass: combine scene and bloom, tonemap, grade, vignette and grain to the swapchain.
+   - final pass: combine scene and bloom, apply the underwater camera view (blue tint and distance fog when the camera is below the water surface), tonemap, grade, vignette and grain to the swapchain. The underwater fog samples the single-sample scene depth copy, unprojects it with the inverse view-projection and measures distance from the camera position; clear depth (sky or water surface) gets no distance fog. The effect fades in over the first 0.35 m below the surface.
 
 The deferred lighting pass is an empty function and is not used (the engine is forward only).
 
@@ -66,6 +66,9 @@ MSAA: the PBR, wireframe, terrain, sky and water pipelines use `config.msaa_samp
 | 2 | Global | `GlobalUniform` (time, delta time, resolution, frame index) |
 | 3 | Material | albedo, normal, metal/roughness, occlusion, emissive textures, sampler, `MaterialUniform` (factors, alpha, double-sided) at binding 6 |
 | 4 | Shadow | `ShadowUniform` (light view-projection), shadow map, comparison sampler |
+| 1 (post pass) | Post textures | FXAA scene, bloom, linear sampler; also scene depth copy, inverse view-projection and camera uniform for the underwater tint and fog |
+
+`GlobalUniform` is 64 bytes: the first 48 bytes hold the old fields, then `underwater_depth` (camera depth below the surface, 0 above water) for the post shader.
 
 The terrain pipeline uses its own layouts: camera and terrain uniforms in group 0, terrain material textures in group 1, and the shadow map in group 2.
 Object model matrices are not in a bind group. Each object or model batch has a per-instance vertex buffer (slot 1, locations 5-8). The object shadow pass uses a layout with only the shared shadow uniform.
@@ -78,10 +81,10 @@ Object model matrices are not in a bind group. Each object or model batch has a 
 | `shaders/terrain.vert.wgsl`, `shaders/terrain.frag.wgsl` | Terrain (lit, wireframe and shadow entry points) |
 | `shaders/shadow_object.vert.wgsl` | Object depth in the sun shadow map (cubes, markers, glTF model batches, streamed chunk batches) using per-instance model matrices |
 | `shaders/sky.vert.wgsl`, `shaders/sky.frag.wgsl` | Sky pass |
-| `shaders/post.vert.wgsl`, `shaders/post.frag.wgsl` | Final tonemap and grade pass |
+| `shaders/post.vert.wgsl`, `shaders/post.frag.wgsl` | Final pass: bloom combine, underwater camera tint and distance fog, tonemap and grade |
 | `shaders/fxaa.wgsl` | FXAA pass |
 | `shaders/bloom.wgsl` | Bloom extract and blur passes |
-| `shaders/water.vert.wgsl`, `shaders/water.frag.wgsl` | Water plane in the transparent pass (Gerstner waves, Fresnel blend of reflection and refraction placeholders, real scene-depth water color, shore foam and refraction offset) |
+| `shaders/water.vert.wgsl`, `shaders/water.frag.wgsl` | Water plane in the transparent pass (Gerstner waves, Fresnel blend of reflection and refraction placeholders, real scene-depth water color, shore foam and refraction offset; underside view with Snell's window when the camera is below the surface) |
 | `shaders/water_depth_copy.wgsl`, `shaders/water_depth_copy_msaa.wgsl` | Scene depth copy pass (single-sample and multisampled depth sources into `R32Float`) |
 | `shaders/common.wgsl`, `shaders/brdf.wgsl`, `shaders/lighting.wgsl` | Shared helper code (reference copies) |
 
@@ -92,6 +95,13 @@ Shaders are loaded with `include_str!`, so a rebuild picks up shader edits.
 - `Renderer` owns the device, queue, surface, HDR and post targets, camera, light, the PBR pipelines, the cubes, loaded model batches (glTF models and streamed chunk meshes), the optional `TerrainRenderer` and the `WaterRenderer`. It also keeps per-frame `RenderStats` (culling, LOD histogram, draw calls, triangles); `Renderer::frame_stats()` returns a copy after `render_scene`. Model batches store one or more mesh LOD levels, combined instance bounds, LOD distance thresholds and a draw distance. The shadow, opaque and geometry passes use the same frustum/distance culling and LOD choice (`src/graphics/culling.rs`), and `rebase_origin` shifts both instance transforms and stored batch bounds.
 - `WaterRenderer` owns the water pipeline, its water vertex/index buffers, uniform buffer, placeholder water textures and bind groups. It shares the camera, light, global and inverse view-projection buffers with `Renderer`. Its group 0 is camera, light, global, water uniforms and inverse view-projection; group 1 is the water textures and two samplers; group 2 is the single-sample scene depth copy. `Renderer` runs the scene depth copy pass before the transparent pass and calls `WaterRenderer::set_scene_depth_view` when the depth copy target is recreated on resize. It keeps the water level, size and has-water flag of each loaded map chunk (`ChunkWaterSurface`). `build_water_geometry` builds one grid per loaded chunk with water at `chunk.water_level - base_water_level` and outer ocean slabs around the loaded chunk bounds at the base level, which is the active sampler sea level: 0 m for real elevation or 45 m for the procedural fallback (`WATER_LEVEL` re-exports `PROCEDURAL_SEA_LEVEL`). Vertical edge strips split into 16 segments close steps along shared chunk edges and chunk-to-outer-ocean edges where adjacent water levels differ; equal levels and dry neighbors get no strip. With no loaded chunks it uses the radial plane. `WaterRenderer::update` rebuilds the mesh when chunk data or the floating origin changes. `WaterRenderer::render` draws a depth-only pre-pass (writes depth, empty color mask, lightweight `fs_depth` fragment entry) before the alpha-blended color pass, so overlapping water layers at level steps do not blend twice. The bundled real-elevation heightmap stores real NOAA ocean depths below sea level, so open ocean reads as deep water while shallow shelves use their real depth. The color shader samples the scene depth copy, unprojects the ground point with the inverse view-projection and measures the water column against the pixel's chunk surface height. Clear depth, and a near-zero column from any remaining flat sea-level floor, fall back to `depth_scale` for open water; shallow shelves below sea level and shore-overlap water keep their real shallow depth.
 - `TerrainRenderer` owns terrain tiles, terrain pipelines, the active `HeightmapSampler`, loaded chunk terrain data (`TerrainChunkData`) and the sun shadow map resources (depth texture, sampler, shadow uniform buffer). The renderer builds its PBR shadow bind group and object shadow setup from these public fields.
+
+## Underwater camera view
+
+- `WorldMap::water_level_at` and `WorldMap::water_depth_at` at the camera's absolute XZ feed `camera_underwater_depth` (`src/graphics/water.rs`): 0 over dry ground or above the surface, otherwise surface minus camera Y.
+- `App::render` calls `Renderer::set_underwater_depth` each frame. `Renderer` writes the value into `GlobalUniform.underwater_depth`.
+- `post.frag.wgsl` applies the blue tint and distance fog when the value is above 0, fading in over the first 0.35 m below the surface. Its bind group 1 also holds the single-sample scene depth copy, the inverse view-projection matrix and the camera uniform, so the fog uses real distance to the opaque scene. Clear depth (sky or water surface over the sky) keeps its own shading and gets no distance fog.
+- `water.frag.wgsl` tests `camera.position.y < input.water_surface_y` per fragment. Below the surface it draws the underside: a bright Snell's window for views within about 48.6 degrees of vertical, dark mirror tones at glancing angles, fogged toward the same blue as the post pass.
 
 ## Real elevation terrain
 
