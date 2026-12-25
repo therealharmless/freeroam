@@ -44,6 +44,9 @@ pub struct Player {
     // Position (for when not in physics)
     position: Vec3,
     rotation: Quat,
+
+    // How far the swimmer is below the surface float line, in meters (0 above or on land)
+    dive_depth: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +110,7 @@ impl Player {
             score: 0,
             position,
             rotation: Quat::IDENTITY,
+            dive_depth: 0.0,
         })
     }
 
@@ -186,6 +190,7 @@ impl Player {
             camera_yaw: self.camera.rotation.x,
             water_depth: input.water_depth,
             water_surface_y: input.water_surface_y,
+            rise: input.rise,
         };
 
         self.character.update(physics_world, dt, character_input);
@@ -193,6 +198,15 @@ impl Player {
         // Update position from physics
         self.position = self.character.position(physics_world);
         self.rotation = self.character.rotation(physics_world);
+
+        // Depth below the surface float line, shown on the swim display.
+        self.dive_depth = if self.character.is_swimming() {
+            let freeboard = (self.character_config.height - self.character_config.swim_float_depth).max(0.1);
+            let float_depth = (self.character.height() - freeboard).max(0.0);
+            (input.water_surface_y - float_depth - self.position.y).max(0.0)
+        } else {
+            0.0
+        };
     }
 
     fn update_in_vehicle(&mut self, physics_world: &mut PhysicsWorld, dt: f32, input: &PlayerInput) {
@@ -415,6 +429,11 @@ impl Player {
         self.position
     }
 
+    /// How far the swimmer is below the surface float line in meters (0 above water or on land).
+    pub fn dive_depth(&self) -> f32 {
+        self.dive_depth
+    }
+
     /// Get rotation
     pub fn rotation(&self) -> Quat {
         self.rotation
@@ -439,6 +458,8 @@ pub struct PlayerInput {
     pub water_depth: f32,
     /// Local Y of the water surface, used to float while swimming.
     pub water_surface_y: f32,
+    /// Hold to swim up toward the surface (Space).
+    pub rise: bool,
     pub right_mouse_down: bool,
     pub fire: bool,
     pub aim: bool,

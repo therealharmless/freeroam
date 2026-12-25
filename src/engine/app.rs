@@ -461,6 +461,8 @@ impl App {
             gear_down: self.gear_down_request,
             water_depth,
             water_surface_y,
+            // Space is held to swim up; crouch (C/Ctrl) is held to dive.
+            rise: space,
             ..Default::default()
         };
         self.jump_was_down = space;
@@ -517,8 +519,8 @@ impl App {
                     let c = player.camera();
                     info!(
                         target: "trace",
-                        "pos=({:.2},{:.2},{:.2}) ground={} state={:?} yaw={:.1} pitch={:.1} cursor={} veh={} keys=W{}A{}S{}D{} Sp{} Sh{} C{}",
-                        p.x, p.y, p.z, player.is_on_ground(), player.character_state(),
+                        "pos=({:.2},{:.2},{:.2}) ground={} state={:?} dive={:.2} yaw={:.1} pitch={:.1} cursor={} veh={} keys=W{}A{}S{}D{} Sp{} Sh{} C{}",
+                        p.x, p.y, p.z, player.is_on_ground(), player.character_state(), player.dive_depth(),
                         c.rotation.x.to_degrees(), c.rotation.y.to_degrees(), self.cursor_captured, player.is_in_vehicle() as u8,
                         self.camera_input.forward as u8, self.camera_input.left as u8, self.camera_input.backward as u8,
                         self.camera_input.right as u8, self.camera_input.up as u8, self.camera_input.sprint as u8, self.camera_input.down as u8,

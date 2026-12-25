@@ -278,3 +278,57 @@ fn character_wades_slowly_and_swims_at_the_surface() {
     assert!(character.is_on_ground(), "character should land after leaving water");
     assert!(character.position(&world).y.abs() < 0.25, "character feet y={:.2}", character.position(&world).y);
 }
+
+#[test]
+fn character_dives_below_the_surface_and_surfaces_again() {
+    let dt = 1.0 / 60.0;
+    let surface_y = 5.0;
+    let depth = 5.0;
+    let float_swim = |dive: bool, rise: bool| CharacterInput {
+        crouch: dive,
+        rise,
+        water_depth: depth,
+        water_surface_y: surface_y,
+        ..Default::default()
+    };
+
+    let (mut world, mut character) = character_on_flat_ground();
+    let float_feet = surface_y - CharacterConfig::default().swim_float_depth;
+    for _ in 0..180 {
+        character.update(&mut world, dt, float_swim(false, false));
+        world.step(dt, 1);
+    }
+    assert_eq!(character.state(), CharacterState::Swimming);
+    assert!((character.position(&world).y - float_feet).abs() < 0.15, "float feet y={:.2}", character.position(&world).y);
+    assert!(character.swim_dive() < 0.05);
+
+    // Hold dive: the swimmer sinks below the float line and stays in Swimming.
+    for _ in 0..90 {
+        character.update(&mut world, dt, float_swim(true, false));
+        world.step(dt, 1);
+    }
+    let deep_y = character.position(&world).y;
+    let deep_dive = character.swim_dive();
+    assert!(character.state() == CharacterState::Swimming, "diving keeps the Swimming state");
+    assert!(deep_dive > 2.5, "holding dive should go below the surface, dive depth {:.2} m", deep_dive);
+    assert!(deep_y < float_feet - 2.5, "feet should sink from {:.2} to below {:.2}, got {:.2}", float_feet, float_feet - 2.5, deep_y);
+    assert!(!character.is_on_ground(), "swimmer should be off the sea floor while diving, y={:.2}", deep_y);
+
+    // Release: neutral buoyancy holds the depth instead of snapping back up.
+    for _ in 0..45 {
+        character.update(&mut world, dt, float_swim(false, false));
+        world.step(dt, 1);
+    }
+    let hold_y = character.position(&world).y;
+    assert!((hold_y - deep_y).abs() < 0.35, "diver should hold depth after release: {:.2} -> {:.2}", deep_y, hold_y);
+
+    // Hold rise: the swimmer comes back up to the surface float line.
+    for _ in 0..120 {
+        character.update(&mut world, dt, float_swim(false, true));
+        world.step(dt, 1);
+    }
+    let up_y = character.position(&world).y;
+    assert_eq!(character.state(), CharacterState::Swimming);
+    assert!(character.swim_dive() < 0.05, "rising should reach the float line, dive {:.2} m", character.swim_dive());
+    assert!((up_y - float_feet).abs() < 0.2, "feet should return to the float line {:.2}, got {:.2}", float_feet, up_y);
+}

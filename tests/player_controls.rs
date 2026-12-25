@@ -242,4 +242,20 @@ fn water_depth_drives_wading_and_swimming() {
     let swim_pos = player.position();
     let expected_feet = surface_y - CharacterConfig::default().swim_float_depth;
     assert!((swim_pos.y - expected_feet).abs() < 0.15, "swimming feet should float near {expected_feet:.2} m, got {:.2} m", swim_pos.y);
+
+    // C/Ctrl dives below the surface and Space swims back up.
+    let dive = PlayerInput { crouch: true, ..swim.clone() };
+    for _ in 0..90 {
+        player.update(&mut world, DT, &dive);
+        world.step(DT, 1);
+    }
+    assert_eq!(player.character_state(), CharacterState::Swimming);
+    assert!(player.dive_depth() > 1.5, "holding crouch should dive, depth {:.2} m", player.dive_depth());
+    let rise = PlayerInput { rise: true, ..swim.clone() };
+    for _ in 0..120 {
+        player.update(&mut world, DT, &rise);
+        world.step(DT, 1);
+    }
+    assert!(player.dive_depth() < 0.05, "holding rise should surface, depth {:.2} m", player.dive_depth());
+    assert!((player.position().y - expected_feet).abs() < 0.2, "feet should return to the surface float line, y={:.2}", player.position().y);
 }

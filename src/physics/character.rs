@@ -37,6 +37,10 @@ pub struct CharacterConfig {
     pub swim_speed: f32,
     /// Swimming speed multiplier while sprinting.
     pub swim_sprint_multiplier: f32,
+    /// Downward swimming speed while holding the dive key, in meters per second.
+    pub dive_speed: f32,
+    /// Upward swimming speed while holding the rise key, in meters per second.
+    pub rise_speed: f32,
 }
 
 impl Default for CharacterConfig {
@@ -64,6 +68,8 @@ impl Default for CharacterConfig {
             wade_min_speed_multiplier: 0.55,
             swim_speed: 2.4,
             swim_sprint_multiplier: 1.35,
+            dive_speed: 2.6,
+            rise_speed: 3.0,
         }
     }
 }
@@ -100,6 +106,8 @@ pub struct CharacterInput {
     pub water_depth: f32,
     /// Local Y of the water surface, used to float while swimming.
     pub water_surface_y: f32,
+    /// Hold to swim up toward the surface.
+    pub rise: bool,
 }
 
 /// Character controller
@@ -124,6 +132,8 @@ pub struct CharacterController {
     water_depth: f32,
     wading: bool,
     swimming: bool,
+    /// Wanted depth of the feet below the surface float line while swimming, in meters.
+    swim_dive: f32,
     active: bool,
     ragdoll: Option<Ragdoll>,
 }
@@ -170,6 +180,7 @@ impl CharacterController {
             water_depth: 0.0,
             wading: false,
             swimming: false,
+            swim_dive: 0.0,
             active: true,
             ragdoll: None,
         })
@@ -225,8 +236,11 @@ impl CharacterController {
         let feet_y = self.position(physics_world).y;
         self.water_depth = input.water_depth.max(0.0);
         let in_water = self.water_depth > 0.0 && feet_y <= input.water_surface_y + 0.05;
-        self.swimming = in_water && self.water_depth >= self.config.swim_depth;
+        self.swimming =         in_water && self.water_depth >= self.config.swim_depth;
         self.wading = in_water && self.water_depth >= self.config.wade_depth && !self.swimming;
+        if !self.swimming {
+            self.swim_dive = 0.0;
+        }
 
         if self.jump_cooldown > 0.0 {
             self.jump_cooldown -= dt;
@@ -278,7 +292,17 @@ impl CharacterController {
             // Keep the same freeboard above water when a low ceiling keeps the capsule crouched.
             let freeboard = (self.config.height - self.config.swim_float_depth).max(0.1);
             let float_depth = (self.current_height - freeboard).max(0.0);
-            let target_y = input.water_surface_y - float_depth;
+            // Dive with crouch (C/Ctrl), rise with Space. With neither held the player
+            // stays at the current depth. The feet stay above the sea floor.
+            let max_dive = (self.water_depth - float_depth - 0.05).max(0.0);
+            if input.crouch && !input.rise {
+                self.swim_dive = (self.swim_dive + self.config.dive_speed * dt).min(max_dive);
+            } else if input.rise && !input.crouch {
+                self.swim_dive = (self.swim_dive - self.config.rise_speed * dt).max(0.0);
+            } else {
+                self.swim_dive = self.swim_dive.min(max_dive);
+            }
+            let target_y = input.water_surface_y - float_depth - self.swim_dive;
             let target_vertical = ((target_y - feet_y) * 6.0).clamp(-8.0, 8.0);
             let blend = (12.0 * dt).clamp(0.0, 1.0);
             self.vertical_velocity += (target_vertical - self.vertical_velocity) * blend;
@@ -408,6 +432,7 @@ impl CharacterController {
         physics_world.set_body_transform(self.body_id, center, Quat::IDENTITY);
         self.horizontal_velocity = Vec3::ZERO;
         self.vertical_velocity = 0.0;
+        self.swim_dive = 0.0;
     }
 
     /// Enable or disable the character body without changing the state (used while driving).
@@ -425,6 +450,7 @@ impl CharacterController {
             self.water_depth = 0.0;
             self.wading = false;
             self.swimming = false;
+            self.swim_dive = 0.0;
         }
     }
 
@@ -475,6 +501,11 @@ impl CharacterController {
     /// Water depth at the character's feet in meters (0 on dry land).
     pub fn water_depth(&self) -> f32 {
         self.water_depth
+    }
+
+    /// Wanted depth of the feet below the surface float line while swimming, in meters.
+    pub fn swim_dive(&self) -> f32 {
+        self.swim_dive
     }
 
     /// Get vertical velocity
