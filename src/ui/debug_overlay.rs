@@ -8,6 +8,60 @@ use wgpu::*;
 use anyhow::Result;
 use std::cell::RefCell;
 
+/// Swim display data: depth below the surface, remaining air and visibility.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwimHud {
+    /// True while the player is in the water (swimming or wading).
+    pub visible: bool,
+    /// Depth below the surface in meters.
+    pub depth_m: f32,
+    /// Remaining air as a fraction of the full breath (0..1).
+    pub air: f32,
+    /// True while the player's head is below the surface.
+    pub underwater: bool,
+}
+
+/// Draw the swim display at the top center of the screen.
+fn draw_swim_hud(ctx: &Context, hud: SwimHud) {
+    if !hud.visible {
+        return;
+    }
+    let air = hud.air.clamp(0.0, 1.0);
+    let air_color = if air > 0.5 {
+        egui::Color32::from_rgb(90, 200, 255)
+    } else if air > 0.2 {
+        egui::Color32::YELLOW
+    } else {
+        egui::Color32::from_rgb(255, 80, 70)
+    };
+    egui::Area::new(egui::Id::new("swim_hud"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 14.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .fill(egui::Color32::from_black_alpha(170))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Depth {:.1} m", hud.depth_m.max(0.0)))
+                                .color(egui::Color32::WHITE)
+                                .strong(),
+                        );
+                        ui.add_space(14.0);
+                        ui.label(
+                            egui::RichText::new(format!("Air {:.0}%", air * 100.0)).color(air_color),
+                        );
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(140.0, 12.0), egui::Sense::hover());
+                        let painter = ui.painter();
+                        painter.rect_filled(rect, 2.0, egui::Color32::from_black_alpha(180));
+                        let mut fill = rect;
+                        fill.set_width(rect.width() * air);
+                        painter.rect_filled(fill, 2.0, air_color);
+                    });
+                });
+        });
+}
+
 /// Debug overlay using egui
 #[allow(dead_code)]
 pub struct DebugOverlay {
@@ -80,6 +134,7 @@ impl DebugOverlay {
         queue: &wgpu::Queue,
         window: &winit::window::Window,
         encoder: &mut CommandEncoder,
+        hud: SwimHud,
     ) -> Result<()> {
         // Update history
         self.frame_history.push(time.fps);
@@ -97,10 +152,8 @@ impl DebugOverlay {
         let _time = *time;
         let _config = config.clone();
 
-        let full_output = self.egui_context.run(raw_input, move |_ctx| {
-            // We need to call draw_ui on the DebugOverlay, but we can't capture self
-            // Instead, we'll use a workaround: draw_ui is pure and doesn't need self mutably
-            // Actually, we need to restructure - let's call draw_ui before the closure
+        let full_output = self.egui_context.run(raw_input, move |ctx| {
+            draw_swim_hud(ctx, hud);
         });
 
         // Handle platform output

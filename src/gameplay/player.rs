@@ -47,7 +47,18 @@ pub struct Player {
 
     // How far the swimmer is below the surface float line, in meters (0 above or on land)
     dive_depth: f32,
+
+    // Air supply: remaining seconds of breath and whether the head is under water
+    breath: f32,
+    head_underwater: bool,
 }
+
+/// Maximum time the player can hold their breath under water, in seconds.
+const MAX_BREATH: f32 = 30.0;
+/// How fast air refills at the surface or on land, in seconds of breath per second.
+const BREATH_REFILL_RATE: f32 = 18.0;
+/// Damage per second once the air runs out under water.
+const DROWN_DAMAGE_PER_SECOND: f32 = 10.0;
 
 #[derive(Debug, Clone)]
 pub struct WeaponSlot {
@@ -111,6 +122,8 @@ impl Player {
             position,
             rotation: Quat::IDENTITY,
             dive_depth: 0.0,
+            breath: MAX_BREATH,
+            head_underwater: false,
         })
     }
 
@@ -140,6 +153,8 @@ impl Player {
 
         if self.is_in_vehicle {
             self.update_in_vehicle(physics_world, dt, input);
+            self.head_underwater = false;
+            self.breath = (self.breath + BREATH_REFILL_RATE * dt).min(MAX_BREATH);
         } else {
             self.update_on_foot(physics_world, dt, input);
             // A parked car still needs gravity, suspension and brakes
@@ -207,6 +222,20 @@ impl Player {
         } else {
             0.0
         };
+
+        // Air drains while the head is below the water surface and refills in the air.
+        let head_y = self.position.y + self.character.height() * 0.96;
+        self.head_underwater = self.character.is_swimming()
+            && input.water_depth > 0.0
+            && head_y < input.water_surface_y;
+        if self.head_underwater {
+            self.breath = (self.breath - dt).max(0.0);
+            if self.breath <= 0.0 {
+                self.take_damage(DROWN_DAMAGE_PER_SECOND * dt);
+            }
+        } else {
+            self.breath = (self.breath + BREATH_REFILL_RATE * dt).min(MAX_BREATH);
+        }
     }
 
     fn update_in_vehicle(&mut self, physics_world: &mut PhysicsWorld, dt: f32, input: &PlayerInput) {
@@ -432,6 +461,38 @@ impl Player {
     /// How far the swimmer is below the surface float line in meters (0 above water or on land).
     pub fn dive_depth(&self) -> f32 {
         self.dive_depth
+    }
+
+    /// Depth below the water surface shown on the swim display: swim depth while
+    /// swimming, water depth at the feet while wading, and 0 on land.
+    pub fn depth_below_surface(&self) -> f32 {
+        if self.character.is_swimming() {
+            self.dive_depth
+        } else if self.character.is_wading() {
+            self.character.water_depth()
+        } else {
+            0.0
+        }
+    }
+
+    /// Remaining air as a fraction of the full breath (0..1).
+    pub fn breath_fraction(&self) -> f32 {
+        (self.breath / MAX_BREATH).clamp(0.0, 1.0)
+    }
+
+    /// True while the player's head is below the water surface.
+    pub fn is_head_underwater(&self) -> bool {
+        self.head_underwater
+    }
+
+    /// True while swimming in deep water (at the surface or below it).
+    pub fn is_swimming(&self) -> bool {
+        self.character.is_swimming()
+    }
+
+    /// True while wading in shallow water.
+    pub fn is_wading(&self) -> bool {
+        self.character.is_wading()
     }
 
     /// Get rotation

@@ -4,7 +4,7 @@ use crate::engine::{Config, Time};
 use crate::graphics::{Renderer, camera::{CameraInput, Vec2}};
 use crate::gameplay::player::{Player, PlayerInput};
 use glam::{Quat, Vec3};
-use crate::ui::debug_overlay::DebugOverlay;
+use crate::ui::debug_overlay::{DebugOverlay, SwimHud};
 use crate::assets::AssetManager;
 use crate::graphics::terrain::{HeightmapSampler, TerrainConfig};
 use crate::physics::chunk_stream::ChunkPhysics;
@@ -519,8 +519,9 @@ impl App {
                     let c = player.camera();
                     info!(
                         target: "trace",
-                        "pos=({:.2},{:.2},{:.2}) ground={} state={:?} dive={:.2} yaw={:.1} pitch={:.1} cursor={} veh={} keys=W{}A{}S{}D{} Sp{} Sh{} C{}",
+                        "pos=({:.2},{:.2},{:.2}) ground={} state={:?} dive={:.2} air={:.0} subm={} yaw={:.1} pitch={:.1} cursor={} veh={} keys=W{}A{}S{}D{} Sp{} Sh{} C{}",
                         p.x, p.y, p.z, player.is_on_ground(), player.character_state(), player.dive_depth(),
+                        player.breath_fraction() * 100.0, player.is_head_underwater() as u8,
                         c.rotation.x.to_degrees(), c.rotation.y.to_degrees(), self.cursor_captured, player.is_in_vehicle() as u8,
                         self.camera_input.forward as u8, self.camera_input.left as u8, self.camera_input.backward as u8,
                         self.camera_input.right as u8, self.camera_input.up as u8, self.camera_input.sprint as u8, self.camera_input.down as u8,
@@ -648,6 +649,17 @@ impl App {
             label: Some("Debug UI Encoder"),
         });
 
+        // Swim display: depth below the surface and remaining air while in the water.
+        let hud = match &self.player {
+            Some(player) => SwimHud {
+                visible: player.is_swimming() || player.is_wading() || player.is_head_underwater(),
+                depth_m: player.depth_below_surface(),
+                air: player.breath_fraction(),
+                underwater: player.is_head_underwater(),
+            },
+            None => SwimHud::default(),
+        };
+
         // Render debug overlay
         debug_overlay.render(
             &frame,
@@ -657,7 +669,10 @@ impl App {
             &queue,
             window,
             &mut encoder,
+            hud,
         )?;
+        // Submit the UI commands before presenting the frame
+        queue.submit(std::iter::once(encoder.finish()));
 
         // End frame
         renderer.end_frame(frame)?;

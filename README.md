@@ -20,10 +20,10 @@ Many gameplay systems are stubs or early frameworks. See [PROJECT_STATUS.md](PRO
 - **Sky**: full-screen sky pass (`shaders/sky.vert.wgsl`, `shaders/sky.frag.wgsl`).
 - **Post-processing**: FXAA, bloom, and a final tonemap/grade pass.
 - **Physics**: working Rapier3D world, on-foot character controller, 6-part ragdoll, arcade vehicle physics, collision layers, sensors and queries (`src/physics/`).
-- **Gameplay**: third-person player on foot and in a car, with a follow camera and movable player/car markers. Wading slows movement in shallow water, and deep water makes the player float and swim at the surface instead of walking on the sea floor. While swimming, hold C/Ctrl to dive below the surface and hold Space to come back up; with neither key held the swimmer stays at the current depth. When the camera goes below the water surface, the view turns blue with fog and shows the surface from below; shallow water is clear and bright, and deep water gets darker with depth.
+- **Gameplay**: third-person player on foot and in a car, with a follow camera and movable player/car markers. Wading slows movement in shallow water, and deep water makes the player float and swim at the surface instead of walking on the sea floor. While swimming, hold C/Ctrl to dive below the surface and hold Space to come back up; with neither key held the swimmer stays at the current depth. When the camera goes below the water surface, the view turns blue with fog and shows the surface from below; shallow water is clear and bright, and deep water gets darker with depth. While in the water, a small display at the top of the screen shows the depth below the surface and the remaining air. Air drains while the head is under water, refills at the surface, and empty air hurts the player.
 - **Map model and assets**: first region layout with 11 roads, 23 junctions and 8 signs (`src/world/map_layout.rs`), generated road and highway-sign textures in `assets/textures/`, and a top-down preview in `assets/maps/`. See [docs/MAP.md](docs/MAP.md).
 - **Chunk files**: stable `FRCH` binary chunk format (terrain, water, roads, buildings, signs, props and colliders) with validation and checksum, `FileChunkProvider` (`chunk_{x}_{z}.frchunk`), optional `assets/chunks` loading with generator fallback, and `cargo run --example export_chunks` to write region chunks. Loaded chunk heights and water data drive terrain and water rendering (`src/world/chunk_format.rs`).
-- **Debug overlay**: egui-based overlay (FPS and frame stats).
+- **Debug overlay**: egui-based overlay (FPS, frame stats and the swim display). `App::render` submits the overlay command encoder before presenting the frame.
 
 ### Early frameworks and stubs
 
@@ -71,7 +71,7 @@ Set `RUST_LOG` to change log output, for example `RUST_LOG=warn`.
 | F5 | Reload shaders |
 | F11 | Toggle fullscreen |
 
-The player wades when water is at least 0.4 m deep and starts swimming at 1.3 m. In deep water the player floats near the surface and moves with the normal movement keys. Hold C/Ctrl to dive, and hold Space to swim up. Release both keys to stay at the current depth. The feet stop just above the sea floor.
+The player wades when water is at least 0.4 m deep and starts swimming at 1.3 m. In deep water the player floats near the surface and moves with the normal movement keys. Hold C/Ctrl to dive, and hold Space to swim up. Release both keys to stay at the current depth. The feet stop just above the sea floor. The swim display shows depth and air; the air lasts about 30 seconds under water, refills in a few seconds at the surface, and empty air deals damage until the player surfaces.
 
 ## Test scene
 

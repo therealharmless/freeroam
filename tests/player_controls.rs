@@ -259,3 +259,50 @@ fn water_depth_drives_wading_and_swimming() {
     assert!(player.dive_depth() < 0.05, "holding rise should surface, depth {:.2} m", player.dive_depth());
     assert!((player.position().y - expected_feet).abs() < 0.2, "feet should return to the surface float line, y={:.2}", player.position().y);
 }
+
+#[test]
+fn breath_drains_underwater_refills_at_the_surface_and_runs_out() {
+    let (mut world, mut player) = spawn();
+    let surface_y = 5.0;
+    let swim = PlayerInput {
+        water_depth: 5.0,
+        water_surface_y: surface_y,
+        ..Default::default()
+    };
+    for _ in 0..180 {
+        player.update(&mut world, DT, &swim);
+        world.step(DT, 1);
+    }
+    assert_eq!(player.character_state(), CharacterState::Swimming);
+    assert!(!player.is_head_underwater(), "the head stays above water at the surface");
+    assert!(player.breath_fraction() > 0.99, "air is full at the surface");
+
+    // Dive with C/Ctrl: once the head goes under, air drains and the depth display grows.
+    let dive = PlayerInput { crouch: true, ..swim.clone() };
+    for _ in 0..240 {
+        player.update(&mut world, DT, &dive);
+        world.step(DT, 1);
+    }
+    assert!(player.is_head_underwater(), "the head should be under water while diving");
+    assert!(player.depth_below_surface() > 2.0, "depth display should show the dive, got {:.2} m", player.depth_below_surface());
+    let air_after_dive = player.breath_fraction();
+    assert!(air_after_dive < 0.95, "air should drain under water, left {air_after_dive:.2}");
+
+    // Stay under water: air runs out and the player takes damage.
+    for _ in 0..2100 {
+        player.update(&mut world, DT, &dive);
+        world.step(DT, 1);
+    }
+    assert_eq!(player.breath_fraction(), 0.0, "air should run out after a long dive");
+    assert!(player.health() < 99.0, "running out of air should hurt, health {:.1}", player.health());
+
+    // Surface with Space: air refills and the head leaves the water.
+    let rise = PlayerInput { rise: true, ..swim.clone() };
+    for _ in 0..180 {
+        player.update(&mut world, DT, &rise);
+        world.step(DT, 1);
+    }
+    assert!(!player.is_head_underwater(), "the head should be above water again");
+    assert!(player.breath_fraction() > 0.95, "air should refill at the surface, got {:.2}", player.breath_fraction());
+    assert!(player.dive_depth() < 0.05, "the swimmer should be back at the surface");
+}
