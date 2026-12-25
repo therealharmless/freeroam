@@ -99,9 +99,10 @@ Shaders are loaded with `include_str!`, so a rebuild picks up shader edits.
 ## Underwater camera view
 
 - `WorldMap::water_level_at` and `WorldMap::water_depth_at` at the camera's absolute XZ feed `camera_underwater_depth` (`src/graphics/water.rs`): 0 over dry ground or above the surface, otherwise surface minus camera Y.
-- `App::render` calls `Renderer::set_underwater_depth` each frame. `Renderer` writes the value into `GlobalUniform.underwater_depth`.
-- `post.frag.wgsl` applies the blue tint and distance fog when the value is above 0, fading in over the first 0.35 m below the surface. Its bind group 1 also holds the single-sample scene depth copy, the inverse view-projection matrix and the camera uniform, so the fog uses real distance to the opaque scene. Clear depth (sky or water surface over the sky) keeps its own shading and gets no distance fog.
-- `water.frag.wgsl` tests `camera.position.y < input.water_surface_y` per fragment. Below the surface it draws the underside: a bright Snell's window for views within about 48.6 degrees of vertical, dark mirror tones at glancing angles, fogged toward the same blue as the post pass.
+- `App::render` samples the water depth at the camera XZ and calls `Renderer::set_underwater_view(camera_depth, water_column_depth)` each frame. `Renderer` writes both values into `GlobalUniform.underwater_depth` (offset 44) and `GlobalUniform.water_column_depth` (offset 48); the buffer stays 64 bytes.
+- `underwater_depth_factor` (`src/graphics/water.rs`) maps the water column depth to 0..1: 0 at 2 m or less, 1 at 40 m or more, with a smoothstep in between. `post.frag.wgsl` and `water.frag.wgsl` repeat the same formula (`underwater_murk`) and add a small term for the camera depth below the surface. The factor scales fog density, base fog, fog color, tint and brightness: shallow water is clear and bright, deep water gets darker with thicker fog.
+- `post.frag.wgsl` applies the blue tint and distance fog when the camera is below the surface, fading in over the first 0.35 m. Its bind group 1 also holds the single-sample scene depth copy, the inverse view-projection matrix and the camera uniform, so the fog uses real distance to the opaque scene. Clear depth (sky or water surface over the sky) keeps its own shading and gets no distance fog.
+- `water.frag.wgsl` tests `camera.position.y < input.water_surface_y` per fragment. Below the surface it draws the underside: a bright Snell's window for views within about 48.6 degrees of vertical, dark mirror tones at glancing angles, fogged toward the same depth-scaled color as the post pass.
 
 ## Real elevation terrain
 

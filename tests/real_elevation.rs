@@ -1,7 +1,7 @@
 //! Checks for real elevation terrain: loader, sea level, roads, buildings and physics.
 
 use freeroam::graphics::terrain::HeightmapSampler;
-use freeroam::graphics::water::camera_underwater_depth;
+use freeroam::graphics::water::{camera_underwater_depth, underwater_depth_factor};
 use freeroam::physics::chunk_stream::ChunkPhysics;
 use freeroam::physics::world::{PhysicsConfig, PhysicsLayer, PhysicsWorld};
 use freeroam::world::elevation::{ElevationEncoding, RealElevation};
@@ -397,4 +397,14 @@ fn underwater_camera_depth_needs_water_and_a_camera_below_the_surface() {
     let land_level = map.water_level_at(26.0, 113.0);
     assert_eq!(map.water_depth_at(26.0, 113.0), 0.0);
     assert_eq!(camera_underwater_depth(land_level - 2.0, land_level, 0.0), 0.0);
+
+    // Underwater visibility deepens with the water column: clear shallows, dark deep ocean.
+    assert_eq!(underwater_depth_factor(0.0), 0.0);
+    assert_eq!(underwater_depth_factor(1.0), 0.0);
+    assert_eq!(underwater_depth_factor(2.0), 0.0);
+    assert!(underwater_depth_factor(20.0) > 0.2 && underwater_depth_factor(20.0) < 0.9);
+    assert_eq!(underwater_depth_factor(40.0), 1.0);
+    assert_eq!(underwater_depth_factor(4000.0), 1.0);
+    let deep_factor = underwater_depth_factor(ocean_depth);
+    assert!(deep_factor > 0.5, "deep ocean at (-4000, 48.8) with {ocean_depth:.1} m should look deep, factor {deep_factor:.2}");
 }

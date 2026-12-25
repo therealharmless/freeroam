@@ -29,6 +29,8 @@ struct GlobalUniform {
     _padding: vec2<f32>,
     frame_index: u32,
     _padding2: vec3<f32>,
+    underwater_depth: f32,
+    water_column_depth: f32,
 }
 
 // Material parameters
@@ -337,8 +339,14 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 // Shared with the post-process underwater view (`post.frag.wgsl`).
-const UNDERWATER_FOG_COLOR: vec3<f32> = vec3<f32>(0.05, 0.19, 0.32);
-const UNDERWATER_FOG_DENSITY: f32 = 0.05;
+// Deepness of the water column, 0 in shallow water and 1 in deep ocean; matches
+// `underwater_depth_factor` in `src/graphics/water.rs`.
+fn underwater_murk() -> f32 {
+    let column = clamp((global.water_column_depth - 2.0) / (40.0 - 2.0), 0.0, 1.0);
+    let deep = column * column * (3.0 - 2.0 * column);
+    let below_surface = clamp(global.underwater_depth / 60.0, 0.0, 1.0);
+    return clamp(deep * 0.65 + below_surface * 0.35, 0.0, 1.0);
+}
 
 // Underside of the water surface seen from below: Snell's window shows the bright
 // sky above within about 48.6 degrees of vertical; glancing angles mirror the dark water.
@@ -354,8 +362,11 @@ fn underwater_surface(world_pos: vec3<f32>, view_dir: vec3<f32>, surface_normal:
     let reflection = (water.water_color_shallow * 0.28 + water.water_color_deep * 0.22) * (0.8 + 0.4 * saturate(0.5 + (surface_normal.x - surface_normal.z) * 1.5));
     var color = mix(reflection, sky, window);
     let dist = length(camera.position - world_pos);
-    let fog = 1.0 - exp(-dist * UNDERWATER_FOG_DENSITY);
-    color = mix(color, UNDERWATER_FOG_COLOR, fog);
+    let murk = underwater_murk();
+    let fog_color = mix(vec3<f32>(0.10, 0.42, 0.55), vec3<f32>(0.015, 0.055, 0.13), murk);
+    let fog_density = mix(0.025, 0.10, murk);
+    let fog = 1.0 - exp(-dist * fog_density);
+    color = mix(color, fog_color, fog);
     // The window stays see-through so the scene above the surface shows through;
     // the mirror angles are nearly opaque.
     let alpha = mix(0.94, 0.55, window);

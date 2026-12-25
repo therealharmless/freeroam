@@ -16,8 +16,8 @@ struct GlobalUniform {
     frame_index: u32,
     _padding2: vec3<f32>,
     underwater_depth: f32,
-    _padding3: vec3<f32>,
-    _padding4: f32,
+    water_column_depth: f32,
+    _padding3: vec2<f32>,
 }
 
 @group(0) @binding(0)
@@ -76,12 +76,26 @@ fn film_grain(color: vec3<f32>, uv: vec2<f32>, frame: u32) -> vec3<f32> {
     return color + (noise - 0.5) * 2.0 * grain_amount;
 }
 
-// Underwater camera view: blue tint and distance fog. The effect fades in over the
-// first 0.35 m below the surface so crossing the surface is not a hard cut.
+// Underwater camera view: blue tint and distance fog whose strength changes with
+// the water depth. Shallow water stays clear and bright; deep water gets darker
+// with thicker fog and a deeper blue. Matches `underwater_depth_factor` in
+// `src/graphics/water.rs`. The effect fades in over the first 0.35 m below the
+// surface so crossing the surface is not a hard cut.
+fn underwater_murk() -> f32 {
+    let column = clamp((global.water_column_depth - 2.0) / (40.0 - 2.0), 0.0, 1.0);
+    let deep = column * column * (3.0 - 2.0 * column);
+    let below_surface = clamp(global.underwater_depth / 60.0, 0.0, 1.0);
+    return clamp(deep * 0.65 + below_surface * 0.35, 0.0, 1.0);
+}
+
 fn apply_underwater(color_in: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
     let enter = clamp(global.underwater_depth / 0.35, 0.0, 1.0);
-    let fog_color = vec3<f32>(0.05, 0.19, 0.32);
-    let tint = vec3<f32>(0.60, 0.82, 1.0);
+    let murk = underwater_murk();
+    let fog_color = mix(vec3<f32>(0.10, 0.42, 0.55), vec3<f32>(0.015, 0.055, 0.13), murk);
+    let tint = mix(vec3<f32>(0.80, 0.96, 1.0), vec3<f32>(0.42, 0.62, 0.88), murk);
+    let brightness = mix(1.0, 0.62, murk);
+    let fog_density = mix(0.025, 0.10, murk);
+    let base_fog = mix(0.04, 0.16, murk);
 
     // Distance to the opaque scene from the single-sample depth copy. Clear depth
     // (sky or the water surface) keeps its own shading and gets no distance fog.
@@ -96,9 +110,9 @@ fn apply_underwater(color_in: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec
         fog_distance = length(scene_pos - camera.position);
     }
 
-    var color = color_in * tint;
-    let distance_fog = 1.0 - exp(-fog_distance * 0.075);
-    let fog = clamp(distance_fog + 0.10, 0.0, 1.0) * enter;
+    var color = color_in * tint * brightness;
+    let distance_fog = 1.0 - exp(-fog_distance * fog_density);
+    let fog = clamp(distance_fog + base_fog, 0.0, 1.0) * enter;
     color = mix(color, fog_color, fog);
     return color;
 }

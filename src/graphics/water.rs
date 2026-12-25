@@ -427,6 +427,19 @@ pub fn camera_underwater_depth(camera_y: f32, water_level: f32, water_depth: f32
     }
 }
 
+/// Water depths where underwater visibility starts to dim and where it is fully deep, in meters.
+pub const UNDERWATER_CLEAR_DEPTH: f32 = 2.0;
+pub const UNDERWATER_DEEP_DEPTH: f32 = 40.0;
+
+/// Deepness of a water column, 0 in clear shallow water and 1 in deep ocean.
+/// The post and water shaders use the same smoothstep to scale fog density, fog color
+/// and the blue tint, so shallow shelves stay bright and deep water gets darker.
+pub fn underwater_depth_factor(water_column_depth: f32) -> f32 {
+    let t = ((water_column_depth - UNDERWATER_CLEAR_DEPTH) / (UNDERWATER_DEEP_DEPTH - UNDERWATER_CLEAR_DEPTH))
+        .clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Water renderer: owns the pipeline, bind groups, buffers and water parameters.
 pub struct WaterRenderer {
     pipeline: RenderPipeline,

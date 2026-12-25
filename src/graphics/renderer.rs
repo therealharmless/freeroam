@@ -161,6 +161,8 @@ pub struct Renderer {
     water: crate::graphics::water::WaterRenderer,
     // Camera depth below the water surface in meters (0 above water); drives the underwater post effect
     underwater_depth: f32,
+    // Water column depth at the camera XZ in meters; scales underwater visibility
+    water_column_depth: f32,
 
     // Debug
     pub wireframe: bool,
@@ -274,7 +276,8 @@ pub struct LightUniform {
 
 /// Global uniform buffer (time, resolution, etc.)
 /// Layout matches the WGSL GlobalUniform (64 bytes, vec3 aligned to 16).
-/// `underwater_depth` is read by `post.frag.wgsl`; other shaders use the first 48 bytes.
+/// `underwater_depth` and `water_column_depth` are read by `post.frag.wgsl` and
+/// `water.frag.wgsl`; other shaders use the first 48 bytes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GlobalUniform {
@@ -285,9 +288,11 @@ pub struct GlobalUniform {
     frame_index: u32,
     _pad_scalar: f32,
     _padding2: [f32; 3],
+    /// Camera depth below the water surface in meters (0 above water).
     underwater_depth: f32,
+    /// Water column depth at the camera XZ in meters (0 on dry land).
+    water_column_depth: f32,
     _pad_underwater: [f32; 3],
-    _pad_end: f32,
 }
 
 const _: () = assert!(std::mem::size_of::<GlobalUniform>() == 64);
@@ -669,6 +674,7 @@ impl Renderer {
             terrain,
             water,
             underwater_depth: 0.0,
+            water_column_depth: 0.0,
             wireframe: false,
             show_bounds: false,
             frame_start: std::time::Instant::now(),
@@ -986,8 +992,8 @@ impl Renderer {
             _pad_scalar: 0.0,
             _padding2: [0.0, 0.0, 0.0],
             underwater_depth: 0.0,
+            water_column_depth: 0.0,
             _pad_underwater: [0.0, 0.0, 0.0],
-            _pad_end: 0.0,
         };
 
         let global_buffer = device.create_buffer(&BufferDescriptor {
@@ -1852,6 +1858,7 @@ impl Renderer {
         self.global_uniform.delta_time = time.delta_seconds();
         self.global_uniform.frame_index = time.frame as u32;
         self.global_uniform.underwater_depth = self.underwater_depth;
+        self.global_uniform.water_column_depth = self.water_column_depth;
         self.queue.write_buffer(&self.global_buffer, 0, bytemuck::bytes_of(&self.global_uniform));
     }
 
@@ -2351,10 +2358,12 @@ impl Renderer {
         self.wireframe = wireframe;
     }
 
-    /// Set how far the camera is below the water surface in meters (0 above water).
-    /// The post pass uses this for the blue underwater tint and fog.
-    pub fn set_underwater_depth(&mut self, depth: f32) {
-        self.underwater_depth = depth.max(0.0);
+    /// Set how far the camera is below the water surface in meters (0 above water)
+    /// and the water column depth at the camera XZ in meters. The post and water
+    /// passes use these for the blue underwater tint, fog and visibility.
+    pub fn set_underwater_view(&mut self, camera_depth: f32, water_column_depth: f32) {
+        self.underwater_depth = camera_depth.max(0.0);
+        self.water_column_depth = water_column_depth.max(0.0);
     }
 
     /// Reload shaders

@@ -622,15 +622,18 @@ impl App {
 
         // Underwater camera view: sample the water at the camera's absolute XZ.
         let camera_abs = self.origin.absolute_vec3(renderer.camera.position);
-        let underwater_depth = match &self.world_map {
-            Some(map) => crate::graphics::water::camera_underwater_depth(
-                camera_abs.y,
-                map.water_level_at(camera_abs.x, camera_abs.z),
-                map.water_depth_at(camera_abs.x, camera_abs.z),
-            ),
-            None => 0.0,
+        let (underwater_depth, water_column_depth) = match &self.world_map {
+            Some(map) => {
+                let water_level = map.water_level_at(camera_abs.x, camera_abs.z);
+                let water_column = map.water_depth_at(camera_abs.x, camera_abs.z);
+                (
+                    crate::graphics::water::camera_underwater_depth(camera_abs.y, water_level, water_column),
+                    water_column,
+                )
+            }
+            None => (0.0, 0.0),
         };
-        renderer.set_underwater_depth(underwater_depth);
+        renderer.set_underwater_view(underwater_depth, water_column_depth);
 
         // Begin frame
         let frame = renderer.begin_frame()?;
