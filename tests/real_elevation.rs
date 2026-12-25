@@ -1,7 +1,7 @@
 //! Checks for real elevation terrain: loader, sea level, roads, buildings and physics.
 
 use freeroam::graphics::terrain::HeightmapSampler;
-use freeroam::graphics::water::{camera_underwater_depth, underwater_depth_factor};
+use freeroam::graphics::water::{camera_underwater_depth, underwater_depth_factor, water_surface_height_at, wave_height_at};
 use freeroam::physics::chunk_stream::ChunkPhysics;
 use freeroam::physics::world::{PhysicsConfig, PhysicsLayer, PhysicsWorld};
 use freeroam::world::elevation::{ElevationEncoding, RealElevation};
@@ -407,4 +407,34 @@ fn underwater_camera_depth_needs_water_and_a_camera_below_the_surface() {
     assert_eq!(underwater_depth_factor(4000.0), 1.0);
     let deep_factor = underwater_depth_factor(ocean_depth);
     assert!(deep_factor > 0.5, "deep ocean at (-4000, 48.8) with {ocean_depth:.1} m should look deep, factor {deep_factor:.2}");
+}
+
+#[test]
+fn waves_move_the_surface_and_drive_the_underwater_check() {
+    // The four waves sum to at most amplitude * (1 + 0.4 + 0.15 + 0.05) m.
+    let max_height = 0.35 * 1.6 + 0.001;
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    for i in 0..120 {
+        let t = i as f32 * 0.25;
+        for &(x, z) in &[(0.0, 0.0), (37.0, -15.0), (-4000.0, 48.8)] {
+            let h = wave_height_at(x, z, t);
+            assert!(h.abs() <= max_height, "wave height {h:.2} at t={t:.2} exceeds {max_height:.2}");
+        }
+        let h = wave_height_at(12.0, 34.0, t);
+        min = min.min(h);
+        max = max.max(h);
+    }
+    assert!(max - min > 0.15, "waves should move up and down over time, range {:.2} m", max - min);
+
+    // At the deep-ocean point the surface height is sea level plus the wave, and the
+    // underwater camera check uses that wave height.
+    let sea_level = 0.0;
+    let t = 3.5;
+    let wave = wave_height_at(-4000.0, 48.8, t);
+    assert_eq!(water_surface_height_at(sea_level, -4000.0, 48.8, t), sea_level + wave);
+    assert!((camera_underwater_depth(sea_level + wave - 0.2, sea_level + wave, 23.2) - 0.2).abs() < 1e-4);
+    // A camera below the flat level but above the trough is above water.
+    let above_wave = camera_underwater_depth(sea_level + 0.1, sea_level - 0.2, 23.2);
+    assert_eq!(above_wave, 0.0);
 }

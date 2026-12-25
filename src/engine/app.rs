@@ -435,11 +435,21 @@ impl App {
     fn fixed_update(&mut self) -> Result<()> {
         let dt = self.time.fixed_delta_seconds().max(1.0 / 240.0);
 
-        // Water at the player's feet drives wading and swimming.
+        // Water at the player's feet drives wading and swimming. The surface height
+        // includes the drawn wave so a swimmer bobs with the water.
+        let now = self.time.total_seconds();
         let (water_depth, water_surface_y) = match (&self.player, &self.world_map) {
             (Some(player), Some(map)) => {
                 let feet_abs = self.origin.absolute_vec3(player.position());
-                (map.water_depth_at(feet_abs.x, feet_abs.z), map.water_level_at(feet_abs.x, feet_abs.z))
+                (
+                    map.water_depth_at(feet_abs.x, feet_abs.z),
+                    crate::graphics::water::water_surface_height_at(
+                        map.water_level_at(feet_abs.x, feet_abs.z),
+                        feet_abs.x,
+                        feet_abs.z,
+                        now,
+                    ),
+                )
             }
             _ => (0.0, 0.0),
         };
@@ -627,8 +637,14 @@ impl App {
             Some(map) => {
                 let water_level = map.water_level_at(camera_abs.x, camera_abs.z);
                 let water_column = map.water_depth_at(camera_abs.x, camera_abs.z);
+                let surface = crate::graphics::water::water_surface_height_at(
+                    water_level,
+                    camera_abs.x,
+                    camera_abs.z,
+                    self.time.total_seconds(),
+                );
                 (
-                    crate::graphics::water::camera_underwater_depth(camera_abs.y, water_level, water_column),
+                    crate::graphics::water::camera_underwater_depth(camera_abs.y, surface, water_column),
                     water_column,
                 )
             }

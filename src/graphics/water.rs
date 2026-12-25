@@ -427,6 +427,44 @@ pub fn camera_underwater_depth(camera_y: f32, water_level: f32, water_depth: f32
     }
 }
 
+/// Gerstner wave settings shared by the water shader (`shaders/water.vert.wgsl`)
+/// and the CPU surface height sampler, so swimming and the underwater camera test
+/// follow the same waves that are drawn.
+pub const WAVE_AMPLITUDE: f32 = 0.35;
+pub const WAVE_FREQUENCY: f32 = 0.12;
+pub const WAVE_SPEED: f32 = 1.2;
+
+/// Vertical Gerstner wave displacement at absolute world XZ and time, in meters.
+/// Matches the four wave sums in `gerstner_waves` (`shaders/water.vert.wgsl`).
+pub fn wave_height_at(x: f32, z: f32, time: f32) -> f32 {
+    let wave = |dir: [f32; 2], k: f32, w: f32, a: f32, offset: f32| {
+        let phase = (dir[0] * x + dir[1] * z) * k + time * w + offset;
+        a * phase.sin()
+    };
+    let amplitude = WAVE_AMPLITUDE;
+    let frequency = WAVE_FREQUENCY;
+    let speed = WAVE_SPEED;
+    // Directions are normalized like the shader constants.
+    let d1 = normalize2(0.8, 0.6);
+    let d2 = normalize2(-0.3, 0.95);
+    let d3 = normalize2(0.6, -0.8);
+    let d4 = normalize2(-0.9, -0.4);
+    wave(d1, frequency * 0.5, speed * 0.7, amplitude * 1.0, 0.0)
+        + wave(d2, frequency * 1.2, speed * 1.1, amplitude * 0.4, 2.1)
+        + wave(d3, frequency * 3.0, speed * 1.8, amplitude * 0.15, 4.7)
+        + wave(d4, frequency * 8.0, speed * 3.0, amplitude * 0.05, 1.3)
+}
+
+fn normalize2(x: f32, z: f32) -> [f32; 2] {
+    let len = (x * x + z * z).sqrt().max(1e-6);
+    [x / len, z / len]
+}
+
+/// Water surface height at absolute world XZ and time: the water level plus wave displacement.
+pub fn water_surface_height_at(water_level: f32, x: f32, z: f32, time: f32) -> f32 {
+    water_level + wave_height_at(x, z, time)
+}
+
 /// Water depths where underwater visibility starts to dim and where it is fully deep, in meters.
 pub const UNDERWATER_CLEAR_DEPTH: f32 = 2.0;
 pub const UNDERWATER_DEEP_DEPTH: f32 = 40.0;
@@ -603,9 +641,9 @@ impl WaterRenderer {
             camera_pos: [0.0, 0.0, 0.0],
             time: 0.0,
             water_level,
-            wave_amplitude: 0.35,
-            wave_frequency: 0.12,
-            wave_speed: 1.2,
+            wave_amplitude: WAVE_AMPLITUDE,
+            wave_frequency: WAVE_FREQUENCY,
+            wave_speed: WAVE_SPEED,
             water_color_shallow: [0.05, 0.28, 0.42],
             _pad_shallow: 0.0,
             water_color_deep: [0.01, 0.05, 0.12],
@@ -786,9 +824,9 @@ impl WaterRenderer {
             index_buffer,
             index_count: mesh.indices().len() as u32,
             water_level,
-            wave_amplitude: 0.35,
-            wave_frequency: 0.12,
-            wave_speed: 1.2,
+            wave_amplitude: WAVE_AMPLITUDE,
+            wave_frequency: WAVE_FREQUENCY,
+            wave_speed: WAVE_SPEED,
             water_color_shallow: Vec3::new(0.05, 0.28, 0.42),
             water_color_deep: Vec3::new(0.01, 0.05, 0.12),
             fresnel_power: 5.0,

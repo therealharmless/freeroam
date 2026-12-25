@@ -332,3 +332,32 @@ fn character_dives_below_the_surface_and_surfaces_again() {
     assert!(character.swim_dive() < 0.05, "rising should reach the float line, dive {:.2} m", character.swim_dive());
     assert!((up_y - float_feet).abs() < 0.2, "feet should return to the float line {:.2}, got {:.2}", float_feet, up_y);
 }
+
+#[test]
+fn swimmer_bobs_with_the_wave_surface() {
+    let dt = 1.0 / 60.0;
+    let (mut world, mut character) = character_on_flat_ground();
+    let base_surface = 5.0;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    // A slow swell: the surface rises and falls by +/- 0.35 m every 5.2 s.
+    for i in 0..600 {
+        let t = i as f32 * dt;
+        let surface_y = base_surface + 0.35 * (t * 1.2).sin();
+        let input = CharacterInput {
+            water_depth: 5.0,
+            water_surface_y: surface_y,
+            ..Default::default()
+        };
+        character.update(&mut world, dt, input);
+        world.step(dt, 1);
+        if i > 180 {
+            let y = character.position(&world).y;
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+    }
+    assert_eq!(character.state(), CharacterState::Swimming);
+    assert!(max_y - min_y > 0.15, "the floating swimmer should bob with the surface, range {:.2} m", max_y - min_y);
+    assert!(max_y - min_y < 0.8, "bobbing should follow the 0.7 m wave, range {:.2} m", max_y - min_y);
+}
