@@ -206,6 +206,7 @@ impl Player {
             water_depth: input.water_depth,
             water_surface_y: input.water_surface_y,
             rise: input.rise,
+            climb_out: input.climb_out,
         };
 
         self.character.update(physics_world, dt, character_input);
@@ -495,10 +496,54 @@ impl Player {
         self.character.is_wading()
     }
 
+    /// Shore climb-out limit above the water surface, from the character config.
+    pub fn swim_exit_climb_height(&self) -> f32 {
+        self.character_config.swim_exit_climb_height
+    }
+
+    /// Swim depth threshold where wading starts, from the character config.
+    pub fn swim_depth(&self) -> f32 {
+        self.character_config.swim_depth
+    }
+
     /// Get rotation
     pub fn rotation(&self) -> Quat {
         self.rotation
     }
+}
+
+/// Look for a shore the swimmer can climb onto ahead in the movement direction.
+/// `move_direction` is camera-relative (x right, z forward) and `camera_yaw` is the
+/// camera yaw. `sample(x, z)` returns `(water_level, ground_height)` at absolute XZ.
+/// The probe succeeds when the ground ahead is shallow enough to stand in (water
+/// depth below `swim_depth`) and no higher than `max_climb_above_water` above the
+/// water surface. Returns the absolute feet position on that shore.
+pub fn swim_shore_probe<F>(
+    feet_abs: Vec3,
+    move_direction: Vec3,
+    camera_yaw: f32,
+    probe_distance: f32,
+    swim_depth: f32,
+    max_climb_above_water: f32,
+    sample: F,
+) -> Option<Vec3>
+where
+    F: Fn(f32, f32) -> (f32, f32),
+{
+    if move_direction.length_squared() < 0.01 {
+        return None;
+    }
+    let forward = Quat::from_rotation_y(camera_yaw) * Vec3::NEG_Z;
+    let right = Quat::from_rotation_y(camera_yaw) * Vec3::X;
+    let dir = (right * move_direction.x + forward * move_direction.z).normalize_or_zero();
+    let probe_x = feet_abs.x + dir.x * probe_distance;
+    let probe_z = feet_abs.z + dir.z * probe_distance;
+    let (water_level, ground) = sample(probe_x, probe_z);
+    let depth = (water_level - ground).max(0.0);
+    if depth >= swim_depth || ground > water_level + max_climb_above_water {
+        return None;
+    }
+    Some(Vec3::new(probe_x, ground + 0.05, probe_z))
 }
 
 /// Player input
@@ -521,6 +566,8 @@ pub struct PlayerInput {
     pub water_surface_y: f32,
     /// Hold to swim up toward the surface (Space).
     pub rise: bool,
+    /// Reachable shore point (local feet position) to climb onto while swimming.
+    pub climb_out: Option<Vec3>,
     pub right_mouse_down: bool,
     pub fire: bool,
     pub aim: bool,

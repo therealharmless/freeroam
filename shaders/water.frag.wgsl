@@ -31,6 +31,7 @@ struct GlobalUniform {
     _padding2: vec3<f32>,
     underwater_depth: f32,
     water_column_depth: f32,
+    raw_underwater_depth: f32,
 }
 
 // Material parameters
@@ -277,9 +278,9 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // Blend normal maps
     let detail_normal = normalize(normal_map_0_sample + normal_map_1_sample * 0.5);
 
-    // Camera below the wave surface at its own XZ (set by the app with the same
-    // wave height as the vertex shader): draw the underside and stop here.
-    if (global.underwater_depth > 0.0) {
+    // Camera below the wave surface at its own XZ (raw depth from the app, with the
+    // same wave height as the vertex shader): draw the underside and stop here.
+    if (global.raw_underwater_depth > 0.0) {
         return underwater_surface(world_pos, view_dir, normal, detail_normal);
     }
 

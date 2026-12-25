@@ -1,7 +1,7 @@
 //! Checks for real elevation terrain: loader, sea level, roads, buildings and physics.
 
 use freeroam::graphics::terrain::HeightmapSampler;
-use freeroam::graphics::water::{camera_underwater_depth, underwater_depth_factor, water_surface_height_at, wave_height_at};
+use freeroam::graphics::water::{camera_underwater_depth, smooth_underwater_depth, underwater_depth_factor, water_surface_height_at, wave_height_at};
 use freeroam::physics::chunk_stream::ChunkPhysics;
 use freeroam::physics::world::{PhysicsConfig, PhysicsLayer, PhysicsWorld};
 use freeroam::world::elevation::{ElevationEncoding, RealElevation};
@@ -437,4 +437,29 @@ fn waves_move_the_surface_and_drive_the_underwater_check() {
     // A camera below the flat level but above the trough is above water.
     let above_wave = camera_underwater_depth(sea_level + 0.1, sea_level - 0.2, 23.2);
     assert_eq!(above_wave, 0.0);
+}
+
+#[test]
+fn underwater_camera_depth_smooths_through_the_surface() {
+    let dt = 1.0 / 60.0;
+    // Going under: the depth rises smoothly toward the target without overshooting.
+    let mut depth = 0.0;
+    let mut prev = depth;
+    for _ in 0..60 {
+        depth = smooth_underwater_depth(depth, 2.0, dt);
+        assert!(depth >= prev && depth <= 2.0, "depth should grow smoothly: {prev:.3} -> {depth:.3}");
+        prev = depth;
+    }
+    assert!(depth > 1.9, "depth should reach the target within a second, got {depth:.3}");
+
+    // Coming up: the depth decays and settles at exactly zero.
+    let mut depth = 2.0;
+    for _ in 0..120 {
+        let next = smooth_underwater_depth(depth, 0.0, dt);
+        assert!(next <= depth && next >= 0.0, "depth should fall smoothly: {depth:.3} -> {next:.3}");
+        depth = next;
+    }
+    assert_eq!(depth, 0.0, "depth should settle at zero after surfacing");
+    assert_eq!(smooth_underwater_depth(0.0, 0.0, dt), 0.0);
+    assert_eq!(smooth_underwater_depth(1.0, 3.0, 0.0), 1.0, "zero time should not move the depth");
 }

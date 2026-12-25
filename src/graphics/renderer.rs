@@ -163,6 +163,8 @@ pub struct Renderer {
     underwater_depth: f32,
     // Water column depth at the camera XZ in meters; scales underwater visibility
     water_column_depth: f32,
+    // Unsmoothed camera depth below the surface for the water surface shader
+    raw_underwater_depth: f32,
 
     // Debug
     pub wireframe: bool,
@@ -292,7 +294,10 @@ pub struct GlobalUniform {
     underwater_depth: f32,
     /// Water column depth at the camera XZ in meters (0 on dry land).
     water_column_depth: f32,
-    _pad_underwater: [f32; 3],
+    /// Real (unsmoothed) camera depth below the surface; the water surface shader
+    /// uses it to switch between its top and underside shading.
+    raw_underwater_depth: f32,
+    _pad_underwater: [f32; 2],
 }
 
 const _: () = assert!(std::mem::size_of::<GlobalUniform>() == 64);
@@ -675,6 +680,7 @@ impl Renderer {
             water,
             underwater_depth: 0.0,
             water_column_depth: 0.0,
+            raw_underwater_depth: 0.0,
             wireframe: false,
             show_bounds: false,
             frame_start: std::time::Instant::now(),
@@ -993,7 +999,8 @@ impl Renderer {
             _padding2: [0.0, 0.0, 0.0],
             underwater_depth: 0.0,
             water_column_depth: 0.0,
-            _pad_underwater: [0.0, 0.0, 0.0],
+            raw_underwater_depth: 0.0,
+            _pad_underwater: [0.0, 0.0],
         };
 
         let global_buffer = device.create_buffer(&BufferDescriptor {
@@ -1859,6 +1866,7 @@ impl Renderer {
         self.global_uniform.frame_index = time.frame as u32;
         self.global_uniform.underwater_depth = self.underwater_depth;
         self.global_uniform.water_column_depth = self.water_column_depth;
+        self.global_uniform.raw_underwater_depth = self.raw_underwater_depth;
         self.queue.write_buffer(&self.global_buffer, 0, bytemuck::bytes_of(&self.global_uniform));
     }
 
@@ -2358,12 +2366,14 @@ impl Renderer {
         self.wireframe = wireframe;
     }
 
-    /// Set how far the camera is below the water surface in meters (0 above water)
-    /// and the water column depth at the camera XZ in meters. The post and water
-    /// passes use these for the blue underwater tint, fog and visibility.
-    pub fn set_underwater_view(&mut self, camera_depth: f32, water_column_depth: f32) {
+    /// Set how far the camera is below the water surface in meters (0 above water),
+    /// the water column depth at the camera XZ in meters, and the real unsmoothed
+    /// camera depth. The post pass blends with `camera_depth`; the water surface
+    /// switches to its underside shading with `raw_camera_depth`.
+    pub fn set_underwater_view(&mut self, camera_depth: f32, water_column_depth: f32, raw_camera_depth: f32) {
         self.underwater_depth = camera_depth.max(0.0);
         self.water_column_depth = water_column_depth.max(0.0);
+        self.raw_underwater_depth = raw_camera_depth.max(0.0);
     }
 
     /// Reload shaders

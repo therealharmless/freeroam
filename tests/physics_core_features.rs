@@ -361,3 +361,39 @@ fn swimmer_bobs_with_the_wave_surface() {
     assert!(max_y - min_y > 0.15, "the floating swimmer should bob with the surface, range {:.2} m", max_y - min_y);
     assert!(max_y - min_y < 0.8, "bobbing should follow the 0.7 m wave, range {:.2} m", max_y - min_y);
 }
+
+#[test]
+fn swimmer_climbs_out_onto_a_shore_target() {
+    let dt = 1.0 / 60.0;
+    let (mut world, mut character) = character_on_flat_ground();
+    let float = CharacterInput {
+        water_depth: 5.0,
+        water_surface_y: 5.0,
+        ..Default::default()
+    };
+    for _ in 0..180 {
+        character.update(&mut world, dt, float);
+        world.step(dt, 1);
+    }
+    assert_eq!(character.state(), CharacterState::Swimming);
+
+    // The app supplies a reachable ledge point: the swimmer moves onto it in one step.
+    let target = Vec3::new(2.0, 1.55, 0.0);
+    let climb = CharacterInput { climb_out: Some(target), ..float };
+    character.update(&mut world, dt, climb);
+    world.step(dt, 1);
+    let pos = character.position(&world);
+    assert!((pos.x - target.x).abs() < 0.05 && (pos.z - target.z).abs() < 0.05, "should move onto the shore point, got {pos}");
+    assert!((pos.y - target.y).abs() < 0.15, "feet should reach the ledge {:.2}, got {:.2}", target.y, pos.y);
+
+    // On dry ground the swimmer stops swimming and lands on the terrain.
+    let mut dry = CharacterInput::default();
+    dry.move_direction = Vec3::new(0.0, 0.0, 1.0);
+    for _ in 0..150 {
+        character.update(&mut world, dt, dry);
+        world.step(dt, 1);
+    }
+    assert!(!character.is_swimming(), "the climber should be out of the water");
+    assert!(character.is_on_ground(), "the climber should land on the ground");
+    assert!(character.position(&world).y.abs() < 0.3, "climber feet y={:.2}", character.position(&world).y);
+}

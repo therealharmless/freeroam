@@ -427,6 +427,26 @@ pub fn camera_underwater_depth(camera_y: f32, water_level: f32, water_depth: f32
     }
 }
 
+/// Smooth the camera depth below the surface over time so crossing the surface
+/// blends instead of snapping. Returns the new depth and never overshoots `target`.
+pub fn smooth_underwater_depth(current: f32, target: f32, dt: f32) -> f32 {
+    let current = current.max(0.0);
+    let target = target.max(0.0);
+    if target <= 0.0 && current < 0.01 {
+        return 0.0;
+    }
+    if dt <= 0.0 {
+        return current;
+    }
+    let blend = 1.0 - (-12.0 * dt).exp();
+    let next = current + (target - current) * blend;
+    if (target - next).abs() < 0.005 {
+        target
+    } else {
+        next
+    }
+}
+
 /// Gerstner wave settings shared by the water shader (`shaders/water.vert.wgsl`)
 /// and the CPU surface height sampler, so swimming and the underwater camera test
 /// follow the same waves that are drawn.

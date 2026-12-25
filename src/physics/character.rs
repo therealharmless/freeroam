@@ -41,6 +41,8 @@ pub struct CharacterConfig {
     pub dive_speed: f32,
     /// Upward swimming speed while holding the rise key, in meters per second.
     pub rise_speed: f32,
+    /// Highest shore ledge above the water surface a swimmer can climb onto, in meters.
+    pub swim_exit_climb_height: f32,
 }
 
 impl Default for CharacterConfig {
@@ -70,6 +72,7 @@ impl Default for CharacterConfig {
             swim_sprint_multiplier: 1.35,
             dive_speed: 2.6,
             rise_speed: 3.0,
+            swim_exit_climb_height: 1.5,
         }
     }
 }
@@ -108,6 +111,8 @@ pub struct CharacterInput {
     pub water_surface_y: f32,
     /// Hold to swim up toward the surface.
     pub rise: bool,
+    /// Reachable shore point (local feet position) to climb onto while swimming.
+    pub climb_out: Option<Vec3>,
 }
 
 /// Character controller
@@ -244,6 +249,21 @@ impl CharacterController {
 
         if self.jump_cooldown > 0.0 {
             self.jump_cooldown -= dt;
+        }
+
+        // Climb out at a steep shore: pull the swimmer up onto the reachable ledge.
+        if self.swimming {
+            if let Some(target) = input.climb_out {
+                let center = target + Vec3::Y * self.center_offset();
+                let rotation = self.rotation(physics_world);
+                physics_world.set_body_transform(self.body_id, center, rotation);
+                self.horizontal_velocity = Vec3::ZERO;
+                self.vertical_velocity = 0.0;
+                self.swim_dive = 0.0;
+                self.on_ground = true;
+                self.update_state(input);
+                return;
+            }
         }
 
         // Crouch changes the real capsule size. Stand up only when there is headroom.

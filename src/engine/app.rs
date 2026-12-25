@@ -54,6 +54,8 @@ pub struct App {
     gear_up_request: bool,
     gear_down_request: bool,
     trace_timer: f32,
+    // Smoothed camera depth below the water surface for the post blend
+    underwater_depth_smooth: f32,
     #[allow(dead_code)]
     last_mouse_position: Option<winit::dpi::PhysicalPosition<f64>>,
     cursor_captured: bool,
@@ -68,6 +70,9 @@ pub struct App {
     stats_variable_ns: u64,
     stats_render_ns: u64,
 }
+
+/// How far ahead of the swimmer to look for a reachable shore, in meters.
+const SWIM_EXIT_PROBE_DISTANCE: f32 = 0.8;
 
 /// True when an environment flag is set to an enabled value (`1`, `true`, `yes`, `on`).
 /// Unset, empty, `0`, `false`, `no` and `off` keep the flag disabled.
@@ -112,6 +117,7 @@ impl App {
             gear_up_request: false,
             gear_down_request: false,
             trace_timer: 0.0,
+            underwater_depth_smooth: 0.0,
             last_mouse_position: None,
             cursor_captured: false,
 
@@ -456,12 +462,33 @@ impl App {
 
         // Player input from the camera key state
         let space = self.camera_input.up;
+        let move_direction = Vec3::new(
+            (self.camera_input.right as i32 - self.camera_input.left as i32) as f32,
+            0.0,
+            (self.camera_input.forward as i32 - self.camera_input.backward as i32) as f32,
+        );
+
+        // Look ahead for a reachable shore when swimming toward land, so steep banks
+        // and ledges up to the climb height can be climbed out onto.
+        let climb_out = match (&self.player, &self.world_map) {
+            (Some(player), Some(map)) if player.is_swimming() && move_direction.length_squared() > 0.0 => {
+                let feet_abs = self.origin.absolute_vec3(player.position());
+                crate::gameplay::player::swim_shore_probe(
+                    feet_abs,
+                    move_direction,
+                    player.camera().rotation.x,
+                    SWIM_EXIT_PROBE_DISTANCE,
+                    player.swim_depth(),
+                    player.swim_exit_climb_height(),
+                    |x, z| (map.water_level_at(x, z), map.height_at(x, z)),
+                )
+                .map(|target_abs| self.origin.to_local(target_abs))
+            }
+            _ => None,
+        };
+
         let input = PlayerInput {
-            move_direction: Vec3::new(
-                (self.camera_input.right as i32 - self.camera_input.left as i32) as f32,
-                0.0,
-                (self.camera_input.forward as i32 - self.camera_input.backward as i32) as f32,
-            ),
+            move_direction,
             jump: space && !self.jump_was_down,
             crouch: self.camera_input.down,
             sprint: self.camera_input.sprint,
@@ -473,6 +500,7 @@ impl App {
             water_surface_y,
             // Space is held to swim up; crouch (C/Ctrl) is held to dive.
             rise: space,
+            climb_out,
             ..Default::default()
         };
         self.jump_was_down = space;
@@ -633,7 +661,7 @@ impl App {
 
         // Underwater camera view: sample the water at the camera's absolute XZ.
         let camera_abs = self.origin.absolute_vec3(renderer.camera.position);
-        let (underwater_depth, water_column_depth) = match &self.world_map {
+        let (raw_underwater_depth, water_column_depth) = match &self.world_map {
             Some(map) => {
                 let water_level = map.water_level_at(camera_abs.x, camera_abs.z);
                 let water_column = map.water_depth_at(camera_abs.x, camera_abs.z);
@@ -650,7 +678,15 @@ impl App {
             }
             None => (0.0, 0.0),
         };
-        renderer.set_underwater_view(underwater_depth, water_column_depth);
+        // Blend the post effect over a short time near the surface; the water surface
+        // uses the raw depth so it switches on the real crossing.
+        let render_dt = self.time.delta_seconds().min(0.1);
+        self.underwater_depth_smooth = crate::graphics::water::smooth_underwater_depth(
+            self.underwater_depth_smooth,
+            raw_underwater_depth,
+            render_dt,
+        );
+        renderer.set_underwater_view(self.underwater_depth_smooth, water_column_depth, raw_underwater_depth);
 
         // Begin frame
         let frame = renderer.begin_frame()?;

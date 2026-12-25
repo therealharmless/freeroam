@@ -1,6 +1,6 @@
 //! Player control checks: forward, backward, strafe, sprint, crouch, jump, camera look and car entry.
 
-use freeroam::gameplay::player::{Player, PlayerInput};
+use freeroam::gameplay::player::{swim_shore_probe, Player, PlayerInput};
 use freeroam::graphics::camera::Vec2;
 use freeroam::physics::character::{CharacterConfig, CharacterState};
 use freeroam::physics::world::{PhysicsConfig, PhysicsWorld};
@@ -306,3 +306,40 @@ fn breath_drains_underwater_refills_at_the_surface_and_runs_out() {
     assert!(player.breath_fraction() > 0.95, "air should refill at the surface, got {:.2}", player.breath_fraction());
     assert!(player.dive_depth() < 0.05, "the swimmer should be back at the surface");
 }
+
+#[test]
+fn swimmer_probe_finds_reachable_shore_ahead() {
+    let feet = Vec3::new(0.0, -1.15, 0.0);
+    let forward = Vec3::new(0.0, 0.0, 1.0);
+    // Camera yaw 0 looks along -Z: pressing W probes 0.8 m toward -Z.
+    // Deep water behind, then a steep bank 0.8 m above the water.
+    let bank = |_x: f32, z: f32| {
+        let ground = if z > -0.4 { -8.0 } else if z > -2.0 { 0.8 } else { 2.5 };
+        (0.0, ground)
+    };
+    let target = swim_shore_probe(feet, forward, 0.0, 0.8, 1.3, 1.5, bank)
+        .expect("a steep bank 0.8 m above the water is reachable");
+    assert!(target.x.abs() < 1e-4 && (target.z + 0.8).abs() < 1e-4, "probe should land 0.8 m ahead along -Z, got {target}");
+    assert!((target.y - 0.85).abs() < 1e-4, "feet should rest on the bank, got y={:.2}", target.y);
+
+    // A ledge higher than the climb height is not reachable.
+    let high_bank = |_x: f32, z: f32| (0.0, if z > -0.4 { -8.0 } else { 2.5 });
+    assert!(swim_shore_probe(feet, forward, 0.0, 0.8, 1.3, 1.5, high_bank).is_none());
+    // Deep water ahead is not a shore.
+    let deep = |_x: f32, _z: f32| (0.0, -10.0);
+    assert!(swim_shore_probe(feet, forward, 0.0, 0.8, 1.3, 1.5, deep).is_none());
+    // No movement input means no climb.
+    assert!(swim_shore_probe(feet, Vec3::ZERO, 0.0, 0.8, 1.3, 1.5, bank).is_none());
+
+    // A shallow submerged shelf (0.8 m deep) is reachable too.
+    let shelf = |_x: f32, z: f32| (0.0, if z > -0.4 { -8.0 } else { -0.8 });
+    let target = swim_shore_probe(feet, forward, 0.0, 0.8, 1.3, 1.5, shelf).expect("a wadeable shelf is reachable");
+    assert!((target.y - (-0.75)).abs() < 1e-4, "feet should stand on the shelf, got y={:.2}", target.y);
+
+    // Turning the camera turns the probe: yaw 90 degrees makes W probe along -X.
+    let left_bank = |x: f32, _z: f32| (0.0, if x < -0.4 { 0.4 } else { -8.0 });
+    let target = swim_shore_probe(feet, forward, std::f32::consts::FRAC_PI_2, 0.8, 1.3, 1.5, left_bank)
+        .expect("bank to the left is reachable");
+    assert!(target.x < -0.7, "yaw 90 should probe along -X, got {target}");
+}
+
