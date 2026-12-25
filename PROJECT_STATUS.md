@@ -91,7 +91,7 @@ See [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [do
 | MSAA | Working: 4x on the HDR and depth targets; resolved at the end of the sky pass |
 | Shadow mapping | Working: one sun shadow map, terrain + cubes + glTF models cast, terrain + objects receive |
 | Sky | Working: sky pass runs before post-processing |
-| Post-processing | Working: FXAA, bloom extract + blur, final tonemap / grade / vignette / grain |
+| Post-processing | Working: FXAA, bloom extract + blur, final tonemap / grade / vignette / grain; underwater view with depth-scaled blue tint and distance fog, slanted light shafts and drifting specks |
 | Terrain rendering | Working: real elevation LOD tiles (65/33/17/9/5 vertex grids, rebuilt on LOD or chunk data change, horizontal-distance LOD choice), chunk-aligned tiles that use loaded chunk heights and rebuild when chunks load or unload, biome blending, camera-frustum and shadow-box tile culling, sun shadows |
 | Debug overlay | Working: egui overlay; draws the swim display (depth below the surface, remaining air with a bar) while the player is in the water |
 | ECS | Framework with custom component storage |

@@ -76,6 +76,44 @@ fn film_grain(color: vec3<f32>, uv: vec2<f32>, frame: u32) -> vec3<f32> {
     return color + (noise - 0.5) * 2.0 * grain_amount;
 }
 
+// Underwater light shafts: soft slanted bands that lean across the screen.
+fn underwater_light_shafts(uv: vec2<f32>, time: f32) -> f32 {
+    // Lean the bands with screen height so they read as beams from the surface.
+    let p = vec2<f32>(uv.x + uv.y * 0.35, uv.y);
+    let band_a = sin(p.x * 17.0 + time * 0.32 + sin(p.x * 6.0 + time * 0.17) * 1.6);
+    let band_b = sin(p.x * 29.0 - time * 0.2 + 1.9 + p.y * 2.0);
+    let band_c = sin(p.x * 8.5 + time * 0.1 + 2.7);
+    let mask = smoothstep(-0.15, 0.95, band_a * 0.55 + band_b * 0.25 + band_c * 0.4);
+    let beams = pow(mask, 3.0) * (0.35 + 0.65 * smoothstep(1.0, 0.0, uv.y));
+    return beams;
+}
+
+// Underwater drifting specks: two layers of small motes that shift with the camera
+// position and time, so they give a sense of depth and motion.
+fn underwater_specks(uv: vec2<f32>, aspect: f32, time: f32, camera_pos: vec3<f32>) -> f32 {
+    let p = vec2<f32>(uv.x * aspect, uv.y);
+    // Layer 1: larger, faster motes near the camera.
+    let a = p * 6.0 + vec2<f32>(camera_pos.x * 0.22 + time * 0.07, camera_pos.y * 0.22 + time * 0.04);
+    let cell_a = floor(a);
+    let local_a = fract(a) - vec2<f32>(0.5);
+    let rnd_a = hash(cell_a);
+    let offset_a = (vec2<f32>(hash(cell_a + vec2<f32>(1.7, 3.1)), hash(cell_a + vec2<f32>(5.3, 0.7))) - vec2<f32>(0.5)) * 0.5;
+    let drift_a = vec2<f32>(sin(time * 0.35 + rnd_a * 6.283), cos(time * 0.27 + rnd_a * 4.1)) * 0.1;
+    let radius_a = mix(0.02, 0.05, hash(cell_a + vec2<f32>(9.2, 4.4)));
+    let speck_a = smoothstep(radius_a, 0.0, length(local_a - offset_a - drift_a)) * step(0.6, rnd_a);
+    // Layer 2: smaller, slower motes farther away.
+    let b = p * 11.0 + vec2<f32>(camera_pos.x * 0.12 - time * 0.04, camera_pos.y * 0.12 + time * 0.025);
+    let cell_b = floor(b);
+    let local_b = fract(b) - vec2<f32>(0.5);
+    let rnd_b = hash(cell_b);
+    let offset_b = (vec2<f32>(hash(cell_b + vec2<f32>(2.9, 7.3)), hash(cell_b + vec2<f32>(8.1, 1.5))) - vec2<f32>(0.5)) * 0.55;
+    let drift_b = vec2<f32>(cos(time * 0.22 + rnd_b * 5.3), sin(time * 0.31 + rnd_b * 7.9)) * 0.08;
+    let radius_b = mix(0.015, 0.035, hash(cell_b + vec2<f32>(3.4, 8.8)));
+    let speck_b = smoothstep(radius_b, 0.0, length(local_b - offset_b - drift_b)) * step(0.68, rnd_b);
+    let twinkle = 0.65 + 0.35 * sin(time * 1.1 + rnd_a * 9.0);
+    return speck_a * twinkle + speck_b * 0.6;
+}
+
 // Underwater camera view: blue tint and distance fog whose strength changes with
 // the water depth. Shallow water stays clear and bright; deep water gets darker
 // with thicker fog and a deeper blue. Matches `underwater_depth_factor` in
@@ -114,6 +152,15 @@ fn apply_underwater(color_in: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec
     let distance_fog = 1.0 - exp(-fog_distance * fog_density);
     let fog = clamp(distance_fog + base_fog, 0.0, 1.0) * enter;
     color = mix(color, fog_color, fog);
+
+    // Light shafts from the surface fade with depth; drifting specks give the water motion.
+    let aspect = max(global.resolution.x / max(global.resolution.y, 1.0), 0.1);
+    let shaft_fade = exp(-max(global.underwater_depth - 0.5, 0.0) / 16.0);
+    let shafts = underwater_light_shafts(uv, global.time) * shaft_fade;
+    let specks = underwater_specks(uv, aspect, global.time, camera.position);
+    let effects = enter * mix(1.0, 0.55, murk);
+    color += vec3<f32>(0.42, 0.75, 1.0) * shafts * 0.26 * effects;
+    color += vec3<f32>(0.70, 0.90, 1.0) * specks * 0.5 * effects;
     return color;
 }
 

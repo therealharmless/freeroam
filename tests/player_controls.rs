@@ -342,4 +342,3 @@ fn swimmer_probe_finds_reachable_shore_ahead() {
         .expect("bank to the left is reachable");
     assert!(target.x < -0.7, "yaw 90 should probe along -X, got {target}");
 }
-
