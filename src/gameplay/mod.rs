@@ -1,5 +1,6 @@
 //! Gameplay systems
 
+pub mod ocean;
 pub mod player;
 pub mod wanted;
 

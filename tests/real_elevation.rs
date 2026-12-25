@@ -494,3 +494,28 @@ fn splash_tracker_records_ages_and_clears_splashes() {
     assert!(splashes.entries().iter().all(|slot| slot[0] < 99.0));
 }
 
+#[test]
+fn ocean_buoys_float_in_the_west_bay() {
+    use freeroam::gameplay::ocean::{nearest_buoy_distance, place_buoys, BUOY_MIN_DEPTH, BUOY_SITES};
+
+    let sampler = real_sampler();
+    let map = WorldMap::from_sampler(256.0, 65, 2, sampler);
+    let buoys = place_buoys(&BUOY_SITES, BUOY_MIN_DEPTH, |x, z| (map.water_level_at(x, z), map.height_at(x, z)));
+    assert_eq!(buoys.len(), BUOY_SITES.len(), "all buoy sites should be in deep enough water");
+    for &(x, z, level) in &buoys {
+        let depth = map.water_depth_at(x, z);
+        assert!(depth >= BUOY_MIN_DEPTH, "buoy at ({x}, {z}) needs {BUOY_MIN_DEPTH} m of water, got {depth:.1} m");
+        assert_eq!(level, map.water_level_at(x, z));
+        assert!((level - map.height_at(x, z) - depth).abs() < 0.01);
+    }
+
+    // Dry sites are skipped instead of floating on land.
+    let dry = place_buoys(&BUOY_SITES, BUOY_MIN_DEPTH, |_x, _z| (0.0, 2.0));
+    assert!(dry.is_empty());
+
+    // The swim display measures the horizontal distance to the nearest buoy.
+    let d = nearest_buoy_distance(Vec3::new(buoys[0].0 + 30.0, 5.0, buoys[0].1 + 40.0), &buoys)
+        .expect("buoys exist");
+    assert!((d - 50.0).abs() < 0.01, "expected 50 m to the nearest buoy, got {d:.2}");
+    assert!(nearest_buoy_distance(Vec3::ZERO, &[]).is_none());
+}

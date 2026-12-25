@@ -59,6 +59,8 @@ pub struct App {
     // Last water state and last in-water position, to emit entry and exit splashes
     was_in_water: bool,
     last_water_pos: Option<Vec3>,
+    // Ocean buoys: (absolute x, absolute z, water level)
+    buoys: Vec<crate::gameplay::ocean::Buoy>,
     #[allow(dead_code)]
     last_mouse_position: Option<winit::dpi::PhysicalPosition<f64>>,
     cursor_captured: bool,
@@ -123,6 +125,7 @@ impl App {
             underwater_depth_smooth: 0.0,
             was_in_water: false,
             last_water_pos: None,
+            buoys: Vec::new(),
             last_mouse_position: None,
             cursor_captured: false,
 
@@ -268,6 +271,17 @@ impl App {
         let mut chunk_objects = ChunkObjectStreamer::new(world_map.layout(), &mut asset_manager);
         info!("Chunk object streamer ready: {} material texture(s)", chunk_objects.texture_count());
 
+        // Ocean buoy markers near the west bay: visible goals for swimmers.
+        let buoys = crate::gameplay::ocean::place_buoys(
+            &crate::gameplay::ocean::BUOY_SITES,
+            crate::gameplay::ocean::BUOY_MIN_DEPTH,
+            |x, z| (world_map.water_level_at(x, z), world_map.height_at(x, z)),
+        );
+        if let Err(e) = renderer.set_buoys(&buoys) {
+            error!("Failed to place ocean buoys: {}", e);
+        }
+        info!("Ocean buoys placed: {} (sites in water at least {:.1} m deep)", buoys.len(), crate::gameplay::ocean::BUOY_MIN_DEPTH);
+
         // Floating origin: keep local coordinates near the spawn point, even when it is far from (0, 0).
         let spawn_x = 26.0_f32;
         let spawn_z = 113.0_f32;
@@ -399,6 +413,7 @@ impl App {
         self.chunk_physics = Some(chunk_physics);
         self.origin = origin;
         self.player = Some(player);
+        self.buoys = buoys;
         self.debug_overlay = Some(debug_overlay);
         self.asset_manager = Some(asset_manager);
         self.last_frame_time = Instant::now();
@@ -728,13 +743,21 @@ impl App {
             label: Some("Debug UI Encoder"),
         });
 
-        // Swim display: depth below the surface and remaining air while in the water.
+        // Swim display: depth below the surface, remaining air and distance to the nearest buoy.
+        let buoy_distance_m = match (&self.player, &self.buoys) {
+            (Some(player), buoys) if !buoys.is_empty() => {
+                let player_abs = self.origin.absolute_vec3(player.position());
+                crate::gameplay::ocean::nearest_buoy_distance(player_abs, buoys).unwrap_or(0.0)
+            }
+            _ => 0.0,
+        };
         let hud = match &self.player {
             Some(player) => SwimHud {
                 visible: player.is_swimming() || player.is_wading() || player.is_head_underwater(),
                 depth_m: player.depth_below_surface(),
                 air: player.breath_fraction(),
                 underwater: player.is_head_underwater(),
+                buoy_distance_m,
             },
             None => SwimHud::default(),
         };

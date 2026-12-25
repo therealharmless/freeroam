@@ -19,6 +19,8 @@ pub struct SwimHud {
     pub air: f32,
     /// True while the player's head is below the surface.
     pub underwater: bool,
+    /// Horizontal distance to the nearest ocean buoy in meters (0 hides it).
+    pub buoy_distance_m: f32,
 }
 
 /// Draw the swim display at the top center of the screen.
@@ -57,6 +59,13 @@ fn draw_swim_hud(ctx: &Context, hud: SwimHud) {
                         let mut fill = rect;
                         fill.set_width(rect.width() * air);
                         painter.rect_filled(fill, 2.0, air_color);
+                        if hud.buoy_distance_m > 0.0 {
+                            ui.add_space(14.0);
+                            ui.label(
+                                egui::RichText::new(format!("Buoy {:.0} m", hud.buoy_distance_m))
+                                    .color(egui::Color32::from_rgb(255, 225, 120)),
+                            );
+                        }
                     });
                 });
         });

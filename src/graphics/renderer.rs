@@ -149,6 +149,8 @@ pub struct Renderer {
     player_marker: Option<PlayerMarker>,
     // Blue box that marks the player's car
     vehicle_marker: Option<PlayerMarker>,
+    // Floating ocean buoy markers (red body and white cap each)
+    buoys: Vec<BuoyMarker>,
 
     // Loaded model batches (glTF models and streamed chunk meshes) drawn with the PBR and shadow pipelines
     models: HashMap<u64, ModelBatch>,
@@ -187,6 +189,16 @@ struct ColoredCube {
     index_count: u32,
     material: GpuMaterial,
     instance_buffer: Buffer,
+}
+
+/// Floating ocean buoy marker: a red body and a white cap that bob on the waves
+/// at an absolute world XZ position.
+struct BuoyMarker {
+    abs_x: f32,
+    abs_z: f32,
+    water_level: f32,
+    body: PlayerMarker,
+    cap: PlayerMarker,
 }
 
 /// Movable box that marks the player position
@@ -674,6 +686,7 @@ impl Renderer {
             colored_cubes,
             player_marker,
             vehicle_marker,
+            buoys: Vec::new(),
             models: HashMap::new(),
             next_model_id: 1,
             terrain,
@@ -1352,6 +1365,52 @@ impl Renderer {
         self.queue.write_buffer(&marker.instance_buffer, 0, bytemuck::bytes_of(&instance));
     }
 
+    /// Place floating ocean buoy markers: each `(abs_x, abs_z, water_level)` gets a
+    /// red body and a white cap that bob on the drawn waves. Replaces earlier markers.
+    pub fn set_buoys(&mut self, buoys: &[(f32, f32, f32)]) -> Result<()> {
+        self.buoys.clear();
+        for &(abs_x, abs_z, water_level) in buoys {
+            let body = Self::create_marker(
+                &self.device,
+                &self.pipeline_manager,
+                &self.default_textures,
+                &self.material_sampler,
+                [0.95, 0.12, 0.08],
+            )?;
+            let cap = Self::create_marker(
+                &self.device,
+                &self.pipeline_manager,
+                &self.default_textures,
+                &self.material_sampler,
+                [0.95, 0.95, 0.90],
+            )?;
+            self.buoys.push(BuoyMarker { abs_x, abs_z, water_level, body, cap });
+        }
+        Ok(())
+    }
+
+    /// Move the buoy markers to the wave surface at their absolute XZ positions.
+    /// Buoys stay at absolute coordinates, so a floating-origin rebase needs no shift.
+    fn update_buoys(&mut self, time_seconds: f32, world_origin: glam::Vec3) {
+        for buoy in &mut self.buoys {
+            let wave = crate::graphics::water::wave_height_at(buoy.abs_x, buoy.abs_z, time_seconds);
+            let surface = buoy.water_level + wave;
+            let local_x = buoy.abs_x - world_origin.x;
+            let local_z = buoy.abs_z - world_origin.z;
+            // Red body: 1.6 m wide, 2.8 m tall, from 0.35 m below to 2.45 m above the surface.
+            let body_model = glam::Mat4::from_translation(glam::Vec3::new(local_x, surface + 1.05, local_z))
+                * glam::Mat4::from_scale(glam::Vec3::new(0.8, 1.4, 0.8));
+            // White cap on top.
+            let cap_model = glam::Mat4::from_translation(glam::Vec3::new(local_x, surface + 2.85, local_z))
+                * glam::Mat4::from_scale(glam::Vec3::new(0.5, 0.45, 0.5));
+            for (marker, model) in [(&mut buoy.body, body_model), (&mut buoy.cap, cap_model)] {
+                marker.transform = model;
+                let instance = InstanceData::from_matrix(model);
+                self.queue.write_buffer(&marker.instance_buffer, 0, bytemuck::bytes_of(&instance));
+            }
+        }
+    }
+
     /// Shift all rendered local positions by `-shift` after a floating-origin rebase.
     /// `shift` is the origin change (new origin minus old origin): camera, test cubes,
     /// markers and every model instance move into the new local frame. Terrain tiles
@@ -1777,7 +1836,8 @@ impl Renderer {
             label: Some("Frame Encoder"),
         });
 
-        // Update uniforms
+        // Buoy markers bob on the drawn waves; then update uniforms and water.
+        self.update_buoys(time.total_seconds(), world_origin);
         self.update_uniforms(time);
         self.water.update(&self.device, &self.camera, time, &self.queue, world_origin);
 
@@ -1895,6 +1955,7 @@ impl Renderer {
         let colored_cubes = &self.colored_cubes;
         let player_marker = &self.player_marker;
         let vehicle_marker = &self.vehicle_marker;
+        let buoys = &self.buoys;
         let terrain_stats = terrain.render_shadow(encoder, |pass| {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, object_shadow_bind_group, &[]);
@@ -1913,12 +1974,20 @@ impl Renderer {
                 pass.draw_indexed(0..cube.index_count, 0, 0..1);
             }
 
-            // Player and car markers
+            // Player and car markers, and ocean buoys
             for marker in [player_marker, vehicle_marker].into_iter().flatten() {
                 pass.set_vertex_buffer(0, marker.vertex_buffer.slice(..));
                 pass.set_vertex_buffer(1, marker.instance_buffer.slice(..));
                 pass.set_index_buffer(marker.index_buffer.slice(..), IndexFormat::Uint32);
                 pass.draw_indexed(0..marker.index_count, 0, 0..1);
+            }
+            for buoy in buoys {
+                for marker in [&buoy.body, &buoy.cap] {
+                    pass.set_vertex_buffer(0, marker.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, marker.instance_buffer.slice(..));
+                    pass.set_index_buffer(marker.index_buffer.slice(..), IndexFormat::Uint32);
+                    pass.draw_indexed(0..marker.index_count, 0, 0..1);
+                }
             }
 
             // Visible model batches at their selected LOD (one instanced draw per mesh)
@@ -2026,6 +2095,22 @@ impl Renderer {
                 &marker.material,
                 wireframe,
             );
+        }
+
+        // Ocean buoy markers
+        for buoy in &self.buoys {
+            for marker in [&buoy.body, &buoy.cap] {
+                self.draw_mesh(
+                    render_pass,
+                    &marker.vertex_buffer,
+                    &marker.instance_buffer,
+                    &marker.index_buffer,
+                    marker.index_count,
+                    1,
+                    &marker.material,
+                    wireframe,
+                );
+            }
         }
 
         // Loaded model batches: cull, choose a LOD, then draw opaque and alpha-mask
