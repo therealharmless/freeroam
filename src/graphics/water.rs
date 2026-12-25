@@ -412,9 +412,62 @@ struct WaterUniform {
     /// Absolute XZ position of the local origin (x, 0, z), so waves and foam stay world-anchored.
     origin: [f32; 3],
     _pad_end: f32,
+    /// Recent water entry and exit splashes: [absolute x, absolute z, age in seconds, strength].
+    splashes: [[f32; 4]; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<WaterUniform>() == 224);
+const _: () = assert!(std::mem::size_of::<WaterUniform>() == 288);
+
+/// Lifetime of a splash ripple in seconds.
+pub const SPLASH_LIFETIME: f32 = 2.5;
+/// Number of splash slots in the water uniform.
+pub const SPLASH_SLOTS: usize = 4;
+
+/// Tracks recent water entry and exit splashes. Each slot is
+/// `[absolute x, absolute z, age in seconds, strength]`; strength 0 marks a free slot.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SplashTracker {
+    slots: [[f32; 4]; SPLASH_SLOTS],
+    next: usize,
+}
+
+impl SplashTracker {
+    /// Record a splash at absolute XZ with the given strength (0..1). Oldest slots are reused.
+    pub fn add(&mut self, x: f32, z: f32, strength: f32) {
+        let strength = strength.clamp(0.0, 1.0);
+        if strength <= 0.0 {
+            return;
+        }
+        self.slots[self.next] = [x, z, 0.0, strength];
+        self.next = (self.next + 1) % SPLASH_SLOTS;
+    }
+
+    /// Age all active splashes and clear the ones that outlived `SPLASH_LIFETIME`.
+    pub fn advance(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        for slot in &mut self.slots {
+            if slot[3] <= 0.0 {
+                continue;
+            }
+            slot[2] += dt;
+            if slot[2] >= SPLASH_LIFETIME {
+                *slot = [0.0; 4];
+            }
+        }
+    }
+
+    /// Copy of the splash slots for the water uniform.
+    pub fn entries(&self) -> [[f32; 4]; SPLASH_SLOTS] {
+        self.slots
+    }
+
+    /// Number of splashes still playing.
+    pub fn active_count(&self) -> usize {
+        self.slots.iter().filter(|slot| slot[3] > 0.0).count()
+    }
+}
 
 /// Depth of a camera below the local water surface in meters (0 when the camera
 /// is above the surface or over dry ground). `water_depth` is the water column
@@ -522,6 +575,7 @@ pub struct WaterRenderer {
     fresnel_scale: f32,
     refractive_index: f32,
     depth_scale: f32,
+    splashes: SplashTracker,
 
     /// Water level, size and has-water flag of each loaded map chunk.
     chunks: HashMap<ChunkCoord, ChunkWaterSurface>,
@@ -674,6 +728,7 @@ impl WaterRenderer {
             _pad_origin: 0.0,
             origin: [0.0; 3],
             _pad_end: 0.0,
+            splashes: [[0.0; 4]; 4],
         };
 
         let water_buffer = device.create_buffer(&BufferDescriptor {
@@ -853,6 +908,7 @@ impl WaterRenderer {
             fresnel_scale: 1.0,
             refractive_index: 1.33,
             depth_scale: 10.0,
+            splashes: SplashTracker::default(),
             chunks: HashMap::new(),
             mesh_dirty: false,
             mesh_origin: Vec3::ZERO,
@@ -1016,7 +1072,14 @@ impl WaterRenderer {
         self.uniform.fresnel_scale = self.fresnel_scale;
         self.uniform.refractive_index = self.refractive_index;
         self.uniform.depth_scale = self.depth_scale;
+        self.splashes.advance(time.delta_seconds().clamp(0.0, 0.1));
+        self.uniform.splashes = self.splashes.entries();
         queue.write_buffer(&self.water_buffer, 0, bytemuck::bytes_of(&self.uniform));
+    }
+
+    /// Add a splash ripple at absolute world XZ (strength 0..1).
+    pub fn add_splash(&mut self, x: f32, z: f32, strength: f32) {
+        self.splashes.add(x, z, strength);
     }
 
     /// Draw the water plane into the transparent pass

@@ -2366,6 +2366,12 @@ impl Renderer {
         self.wireframe = wireframe;
     }
 
+    /// Add a splash ripple at absolute world XZ (strength 0..1), e.g. when the player
+    /// enters or leaves the water. Drawn by the water shader as expanding rings.
+    pub fn add_water_splash(&mut self, x: f32, z: f32, strength: f32) {
+        self.water.add_splash(x, z, strength);
+    }
+
     /// Set how far the camera is below the water surface in meters (0 above water),
     /// the water column depth at the camera XZ in meters, and the real unsmoothed
     /// camera depth. The post pass blends with `camera_depth`; the water surface

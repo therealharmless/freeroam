@@ -221,6 +221,8 @@ struct WaterUniform {
     _pad_origin: f32,
     origin: vec3<f32>,
     _pad_end: f32,
+    // Recent splashes: [absolute x, absolute z, age in seconds, strength].
+    splashes: array<vec4<f32>, 4>,
 }
 
 @group(0) @binding(3)
@@ -320,9 +322,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let specular = pow(n_dot_h, 200.0) * fresnel * 3.0;
     let sun_specular = light.color * light.intensity * specular;
 
-    // Foam
+    // Foam and splash rings from recent water entries and exits
     let foam = calculate_foam(world_pos, final_normal, view_dir, depth);
-    let foam_color = vec3<f32>(1.0, 1.0, 1.0) * foam;
+    let splash = splash_rings(world_pos.xz + water.origin.xz);
+    let foam_color = vec3<f32>(1.0, 1.0, 1.0) * saturate(foam + splash.x * 0.9);
 
     // Caustics (underwater)
     let caustics = calculate_caustics(world_pos, depth);
@@ -332,12 +335,38 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     color += sun_specular;
     color += foam_color;
     color += caustics * 0.3;
+    color += vec3<f32>(0.30, 0.50, 0.60) * saturate(splash.y) * 0.6;
 
     // Alpha (for transparency sorting)
     let alpha = 1.0 - fresnel * 0.3;
 
     // Output linear HDR; tonemapping and gamma are done in the post pass
     return vec4<f32>(color, alpha);
+}
+
+// Expanding ripple rings and foam from recent water entries and exits.
+// Returns (foam ring strength, highlight strength). Each splash is
+// [absolute x, absolute z, age in seconds, strength].
+fn splash_rings(abs_xz: vec2<f32>) -> vec2<f32> {
+    var foam = 0.0;
+    var highlight = 0.0;
+    for (var i = 0; i < 4; i = i + 1) {
+        let splash = water.splashes[i];
+        let strength = splash.w;
+        if (strength > 0.0) {
+            let age = splash.z;
+            let dist = length(abs_xz - splash.xy);
+            let radius = age * 2.4;
+            let decay = max(1.0 - age / 2.5, 0.0) * strength;
+            let ring_a = exp(-pow((dist - radius) / 0.28, 2.0));
+            let ring_b = exp(-pow((dist - radius * 0.62) / 0.22, 2.0)) * 0.6;
+            let churn = exp(-dist * dist / 0.35) * max(1.0 - age * 2.5, 0.0);
+            let ripple = (ring_a + ring_b) * decay;
+            foam += ripple;
+            highlight += ripple * 0.7 + churn * decay * 0.6;
+        }
+    }
+    return vec2<f32>(foam, highlight);
 }
 
 // Shared with the post-process underwater view (`post.frag.wgsl`).
@@ -363,6 +392,8 @@ fn underwater_surface(world_pos: vec3<f32>, view_dir: vec3<f32>, surface_normal:
     let sky = mix(vec3<f32>(0.56, 0.84, 0.98), vec3<f32>(0.86, 0.97, 1.00), saturate(0.5 + (surface_normal.x + surface_normal.z) * 1.5)) + vec3<f32>(0.22, 0.15, 0.05) * (0.5 + 0.5 * ripple);
     let reflection = (water.water_color_shallow * 0.28 + water.water_color_deep * 0.22) * (0.8 + 0.4 * saturate(0.5 + (surface_normal.x - surface_normal.z) * 1.5));
     var color = mix(reflection, sky, window);
+    let splash = splash_rings(world_pos.xz + water.origin.xz);
+    color += vec3<f32>(0.45, 0.72, 0.85) * saturate(splash.x) * 0.5;
     let dist = length(camera.position - world_pos);
     let murk = underwater_murk();
     let fog_color = mix(vec3<f32>(0.10, 0.42, 0.55), vec3<f32>(0.015, 0.055, 0.13), murk);

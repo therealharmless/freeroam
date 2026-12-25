@@ -1,7 +1,7 @@
 //! Checks for real elevation terrain: loader, sea level, roads, buildings and physics.
 
 use freeroam::graphics::terrain::HeightmapSampler;
-use freeroam::graphics::water::{camera_underwater_depth, smooth_underwater_depth, underwater_depth_factor, water_surface_height_at, wave_height_at};
+use freeroam::graphics::water::{camera_underwater_depth, smooth_underwater_depth, underwater_depth_factor, water_surface_height_at, wave_height_at, SplashTracker, SPLASH_LIFETIME};
 use freeroam::physics::chunk_stream::ChunkPhysics;
 use freeroam::physics::world::{PhysicsConfig, PhysicsLayer, PhysicsWorld};
 use freeroam::world::elevation::{ElevationEncoding, RealElevation};
@@ -463,3 +463,34 @@ fn underwater_camera_depth_smooths_through_the_surface() {
     assert_eq!(smooth_underwater_depth(0.0, 0.0, dt), 0.0);
     assert_eq!(smooth_underwater_depth(1.0, 3.0, 0.0), 1.0, "zero time should not move the depth");
 }
+
+#[test]
+fn splash_tracker_records_ages_and_clears_splashes() {
+    let mut splashes = SplashTracker::default();
+    assert_eq!(splashes.active_count(), 0);
+    splashes.advance(0.5);
+    assert_eq!(splashes.active_count(), 0, "no splashes to age yet");
+
+    splashes.add(10.0, 20.0, 1.0);
+    assert_eq!(splashes.active_count(), 1);
+    let entry = splashes.entries()[0];
+    assert_eq!((entry[0], entry[1], entry[2], entry[3]), (10.0, 20.0, 0.0, 1.0), "splash stores x, z, age and strength");
+
+    splashes.advance(1.0);
+    assert_eq!(splashes.active_count(), 1);
+    assert!((splashes.entries()[0][2] - 1.0).abs() < 1e-5, "age should grow with time");
+
+    splashes.advance(SPLASH_LIFETIME);
+    assert_eq!(splashes.active_count(), 0, "an old splash should clear");
+    assert_eq!(splashes.entries()[0][3], 0.0);
+
+    // At most four splashes play at once; a fifth reuses the oldest slot.
+    for i in 0..5 {
+        splashes.add(i as f32, 0.0, 0.5);
+    }
+    assert_eq!(splashes.active_count(), 4);
+    // A zero-strength splash is ignored.
+    splashes.add(99.0, 99.0, 0.0);
+    assert!(splashes.entries().iter().all(|slot| slot[0] < 99.0));
+}
+

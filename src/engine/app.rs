@@ -56,6 +56,9 @@ pub struct App {
     trace_timer: f32,
     // Smoothed camera depth below the water surface for the post blend
     underwater_depth_smooth: f32,
+    // Last water state and last in-water position, to emit entry and exit splashes
+    was_in_water: bool,
+    last_water_pos: Option<Vec3>,
     #[allow(dead_code)]
     last_mouse_position: Option<winit::dpi::PhysicalPosition<f64>>,
     cursor_captured: bool,
@@ -118,6 +121,8 @@ impl App {
             gear_down_request: false,
             trace_timer: 0.0,
             underwater_depth_smooth: 0.0,
+            was_in_water: false,
+            last_water_pos: None,
             last_mouse_position: None,
             cursor_captured: false,
 
@@ -509,6 +514,28 @@ impl App {
         if let (Some(player), Some(physics)) = (&mut self.player, &mut self.physics_world) {
             player.update(physics, dt, &input);
             physics.step(dt, 1);
+        }
+
+        // Splash when the player enters or leaves the water (ripples on the surface).
+        let mut splash: Option<(Vec3, f32)> = None;
+        if let Some(player) = &self.player {
+            let in_water = player.is_swimming() || player.is_wading();
+            let feet_abs = self.origin.absolute_vec3(player.position());
+            if in_water {
+                self.last_water_pos = Some(feet_abs);
+                if !self.was_in_water {
+                    splash = Some((feet_abs, if player.is_swimming() { 1.0 } else { 0.6 }));
+                }
+            } else if self.was_in_water {
+                // Splash where the player left the water, not on the dry shore.
+                if let Some(pos) = self.last_water_pos.take() {
+                    splash = Some((pos, 0.5));
+                }
+            }
+            self.was_in_water = in_water;
+        }
+        if let (Some((pos, strength)), Some(renderer)) = (splash, self.renderer.as_mut()) {
+            renderer.add_water_splash(pos.x, pos.z, strength);
         }
         self.enter_vehicle_request = false;
         self.gear_up_request = false;
